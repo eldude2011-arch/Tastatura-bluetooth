@@ -36,6 +36,16 @@ class MainActivity : Activity() {
     private var devices: List<BluetoothDevice> = emptyList()
     private var ignoreChanges = false
 
+    private lateinit var intervalLabel: TextView
+    private lateinit var intervalSeek: SeekBar
+
+    /** Bara de interval arată valoarea dispozitivului conectat acum. */
+    private fun syncIntervalSeek() {
+        val ms = hid.motionIntervalMs
+        intervalSeek.progress = (ms - 8).coerceIn(0, 52)
+        intervalLabel.text = "Interval: $ms ms"
+    }
+
     private lateinit var input: EditText
     // Caracter invizibil ținut mereu la începutul casetei, ca Backspace să meargă și când pare goală.
     private val marker = "\u200B"
@@ -46,7 +56,7 @@ class MainActivity : Activity() {
         hid = HidManager.get(this)
         setContentView(buildUi())
         status.text = hid.lastStatus
-        hid.listener = { msg -> runOnUiThread { status.text = msg } }
+        hid.listener = { msg -> runOnUiThread { status.text = msg; syncIntervalSeek() } }
 
         val perms = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 31) {
@@ -219,6 +229,27 @@ class MainActivity : Activity() {
             addView(sensLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(seek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
+
+        // interval între pachete: 8 … 60 ms, ținut minte separat pentru fiecare dispozitiv
+        intervalLabel = TextView(this)
+        intervalSeek = SeekBar(this).apply {
+            max = 52
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
+                    val ms = 8 + value
+                    intervalLabel.text = "Interval: $ms ms"
+                    if (fromUser) hid.setMotionInterval(ms)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+        }
+        syncIntervalSeek()
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(intervalLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(intervalSeek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         root.addView(
             touchpad,

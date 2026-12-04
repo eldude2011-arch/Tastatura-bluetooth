@@ -106,6 +106,9 @@ class HidManager private constructor(private val context: Context) {
                     host = device
                     connectedAt = System.currentTimeMillis()
                     sendFails = 0
+                    // fiecare dispozitiv își are intervalul lui (unele laptopuri vor pachete mai rare)
+                    motionIntervalMs = prefs.getInt("interval_${device.address}", DEFAULT_INTERVAL)
+                    log("Interval pachete mouse: $motionIntervalMs ms")
                     prefs.edit().putString("ultimul_dispozitiv", device.address).apply()
                     onStatus("Conectat la ${device.name ?: device.address}")
                 }
@@ -225,7 +228,20 @@ class HidManager private constructor(private val context: Context) {
 
     fun key(code: Int, mod: Int = 0) = sender.execute { pressRaw(code, mod) }
 
-    // ---------- mouse: mișcările se adună și pleacă într-un singur pachet la fiecare 12 ms ----------
+    // ---------- mouse: mișcările se adună și pleacă într-un pachet la fiecare „interval” ms ----------
+
+    /** Cât așteptăm între două pachete de mouse. Mai mare = mai puține pachete = mai stabil. */
+    @Volatile
+    var motionIntervalMs = DEFAULT_INTERVAL
+        private set
+
+    fun setMotionInterval(ms: Int) {
+        motionIntervalMs = ms
+        host?.let { prefs.edit().putInt("interval_${it.address}", ms).apply() }
+    }
+
+    private var lastSendAt = 0L
+    private var backoffUntil = 0L
 
     private val motionLock = Any()
     private var accX = 0
@@ -235,11 +251,10 @@ class HidManager private constructor(private val context: Context) {
     private var buttons = 0
     private var buttonsDirty = false
 
-    // când laptopul nu ține pasul, așteptăm câteva tacturi în loc să umplem coada
-    private var skipTicks = 0
 
     private val flusher = Executors.newSingleThreadScheduledExecutor().also {
-        it.scheduleAtFixedRate({ flushMotion() }, 12, 12, TimeUnit.MILLISECONDS)
+        // verificăm des (la 4 ms), dar trimitem doar când a trecut intervalul ales
+        it.scheduleAtFixedRate({ flushMotion() }, 4, 4, TimeUnit.MILLISECONDS)
     }
 
     /** Adaugă mișcare; nu trimite imediat, ca să nu se umple coada Bluetooth. */
@@ -261,9 +276,14 @@ class HidManager private constructor(private val context: Context) {
                     return
                 }
                 if (accX == 0 && accY == 0 && accWheel == 0 && !buttonsDirty) return
-                if (skipTicks > 0) { skipTicks--; return }
-                x = smoothPart(accX)
-                y = smoothPart(accY)
+                val now = android.os.SystemClock.uptimeMillis()
+                // apăsarea/eliberarea butoanelor pleacă imediat; mișcarea doar la interval
+                if (!buttonsDirty && (now - lastSendAt < motionIntervalMs || now < backoffUntil)) return
+                lastSendAt = now
+                // netezirea are sens doar la pachete dese; la pachete rare trimitem tot
+                val smooth = motionIntervalMs < 20
+                x = if (smooth) smoothPart(accX) else accX.coerceIn(-127, 127)
+                y = if (smooth) smoothPart(accY) else accY.coerceIn(-127, 127)
                 w = accWheel.coerceIn(-127, 127)
                 accX -= x; accY -= y; accWheel -= w
                 b = buttons
@@ -279,7 +299,7 @@ class HidManager private constructor(private val context: Context) {
                     accY = (accY + y).coerceIn(-400, 400)
                     accWheel = (accWheel + w).coerceIn(-20, 20)
                     buttonsDirty = true
-                    skipTicks = 3
+                    backoffUntil = android.os.SystemClock.uptimeMillis() + 2L * motionIntervalMs
                 }
             }
         } catch (_: Exception) {
@@ -320,6 +340,8 @@ class HidManager private constructor(private val context: Context) {
     }
 
     companion object {
+        const val DEFAULT_INTERVAL = 12
+
         @Volatile
         private var instance: HidManager? = null
 

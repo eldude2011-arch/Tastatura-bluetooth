@@ -19,5 +19,5 @@ jobs:
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: TastaturaBT-v1.8-apk
+          name: TastaturaBT-v1.9-apk
           path: app/build/outputs/apk/debug/*.apk
