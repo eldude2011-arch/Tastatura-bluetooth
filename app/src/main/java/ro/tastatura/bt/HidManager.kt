@@ -367,7 +367,7 @@ class HidManager private constructor(private val context: Context) {
 
     companion object {
         const val DEFAULT_INTERVAL = 12
-        const val WARMUP_MS = 4000L
+        const val WARMUP_MS = 7000L
 
         @Volatile
         private var instance: HidManager? = null

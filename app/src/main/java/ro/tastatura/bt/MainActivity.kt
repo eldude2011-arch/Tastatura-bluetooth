@@ -138,17 +138,33 @@ class MainActivity : Activity() {
             setPadding(24, 24, 24, 24)
         }
 
-        status = TextView(this).apply { text = "Pornire…"; textSize = 16f }
+        // ---- meniul ascuns: conexiune + setări + taste speciale ----
+        val menu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setBackgroundColor(0xFF1E1E1E.toInt())
+            setPadding(12, 8, 12, 8)
+        }
+
+        // rândul de sus, mereu vizibil: starea conexiunii + butonul de meniu
+        status = TextView(this).apply { text = "Pornire…"; textSize = 14f; maxLines = 2 }
+        val menuBtn = btn("☰ Meniu") {}
+        menuBtn.setOnClickListener {
+            val open = menu.visibility != View.VISIBLE
+            menu.visibility = if (open) View.VISIBLE else View.GONE
+            menuBtn.text = if (open) "✕ Închide" else "☰ Meniu"
+        }
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
             addView(status, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(btn("Jurnal") { showLog() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(menuBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         })
+        root.addView(menu, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         spinner = Spinner(this)
-        root.addView(spinner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-
-        root.addView(row(
+        menu.addView(spinner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        menu.addView(row(
             btn("Conectează") {
                 devices.getOrNull(spinner.selectedItemPosition)?.let {
                     KeepAliveService.start(this)
@@ -168,14 +184,7 @@ class MainActivity : Activity() {
             }
         ))
 
-        // caseta de scris: ce scrii rămâne vizibil în ea și ajunge pe dispozitiv
-        root.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(buildInput(), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(btn("Golește") { clearBox() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
-
-        root.addView(row(
+        menu.addView(row(
             btn("Esc") { hid.key(KeyMap.ESC) },
             btn("Tab") { hid.key(KeyMap.TAB) },
             btn("←") { hid.key(KeyMap.LEFT) },
@@ -184,15 +193,6 @@ class MainActivity : Activity() {
             btn("→") { hid.key(KeyMap.RIGHT) },
             btn("⌫") { backspace() },
             btn("⏎") { enter() }
-        ))
-
-        root.addView(row(
-            btn("Acasă") { hid.media(HidManager.MEDIA_HOME) },
-            btn("Înapoi") { hid.media(HidManager.MEDIA_BACK) },
-            btn("Vol−") { hid.media(HidManager.MEDIA_VOL_DOWN) },
-            btn("Vol+") { hid.media(HidManager.MEDIA_VOL_UP) },
-            btn("Mut") { hid.media(HidManager.MEDIA_MUTE) },
-            btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }
         ))
 
         val touchpad = TouchpadView(this, hid)
@@ -214,17 +214,7 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(sb: SeekBar) {}
             })
         }
-        volumeKeysToHost = prefs.getBoolean("volum_fizic", true)
-        root.addView(CheckBox(this).apply {
-            text = "Butoanele de volum ale telefonului controlează dispozitivul"
-            isChecked = volumeKeysToHost
-            setOnCheckedChangeListener { _, checked ->
-                volumeKeysToHost = checked
-                prefs.edit().putBoolean("volum_fizic", checked).apply()
-            }
-        })
-
-        root.addView(LinearLayout(this).apply {
+        menu.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(sensLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(seek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -245,11 +235,39 @@ class MainActivity : Activity() {
             })
         }
         syncIntervalSeek()
-        root.addView(LinearLayout(this).apply {
+        menu.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(intervalLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(intervalSeek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        volumeKeysToHost = prefs.getBoolean("volum_fizic", true)
+        menu.addView(CheckBox(this).apply {
+            text = "Butoanele de volum ale telefonului controlează dispozitivul"
+            isChecked = volumeKeysToHost
+            setOnCheckedChangeListener { _, checked ->
+                volumeKeysToHost = checked
+                prefs.edit().putBoolean("volum_fizic", checked).apply()
+            }
+        })
+        menu.addView(btn("Jurnal conexiune") { showLog() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        // ---- mereu vizibile: caseta de scris, butoanele media, touchpad-ul și click-urile ----
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(buildInput(), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(btn("⌨") { showKeyboard() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(btn("Golește") { clearBox() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
+
+        root.addView(row(
+            btn("Acasă") { hid.media(HidManager.MEDIA_HOME) },
+            btn("Înapoi") { hid.media(HidManager.MEDIA_BACK) },
+            btn("Vol−") { hid.media(HidManager.MEDIA_VOL_DOWN) },
+            btn("Vol+") { hid.media(HidManager.MEDIA_VOL_UP) },
+            btn("Mut") { hid.media(HidManager.MEDIA_MUTE) },
+            btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }
+        ))
 
         root.addView(
             touchpad,
@@ -261,6 +279,14 @@ class MainActivity : Activity() {
             holdBtn("Click dreapta", 2)
         ))
         return root
+    }
+
+    /** Deschide tastatura telefonului pe caseta de scris. */
+    private fun showKeyboard() {
+        input.requestFocus()
+        input.setSelection(input.text.length)
+        val imm = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+        imm.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
     }
 
     private fun buildInput(): EditText = EditText(this).apply {
