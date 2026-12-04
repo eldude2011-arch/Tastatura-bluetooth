@@ -106,6 +106,7 @@ class HidManager private constructor(private val context: Context) {
                     host = device
                     connectedAt = System.currentTimeMillis()
                     sendFails = 0
+                    firstMotionAfterConnect = true
                     // fiecare dispozitiv își are intervalul lui (unele laptopuri vor pachete mai rare)
                     motionIntervalMs = prefs.getInt("interval_${device.address}", DEFAULT_INTERVAL)
                     log("Interval pachete mouse: $motionIntervalMs ms")
@@ -279,8 +280,24 @@ class HidManager private constructor(private val context: Context) {
     }
 
     /** Adaugă mișcare; nu trimite imediat, ca să nu se umple coada Bluetooth. */
+    // Pornire lină: după o pauză fără mișcare legătura „doarme”; primele pachete pleacă mai rar.
+    private var lastMotionAt = 0L
+    private var rampUntil = 0L
+    private var firstMotionAfterConnect = true
+
     fun move(dx: Int, dy: Int, wheel: Int) {
         synchronized(motionLock) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now >= warmupUntil) {
+                if (firstMotionAfterConnect) {
+                    rampUntil = now + 1500
+                    firstMotionAfterConnect = false
+                    log("Prima mișcare după conectare: pornire lină 1,5 s")
+                } else if (now - lastMotionAt > 2000) {
+                    rampUntil = now + 600
+                }
+                lastMotionAt = now
+            }
             accX += dx; accY += dy; accWheel += wheel
         }
     }
@@ -304,7 +321,8 @@ class HidManager private constructor(private val context: Context) {
                     if (!buttonsDirty) return
                 }
                 // apăsarea/eliberarea butoanelor pleacă imediat; mișcarea doar la interval
-                if (!buttonsDirty && (now - lastSendAt < motionIntervalMs || now < backoffUntil)) return
+                val interval = if (now < rampUntil) motionIntervalMs * 3 else motionIntervalMs
+                if (!buttonsDirty && (now - lastSendAt < interval || now < backoffUntil)) return
                 lastSendAt = now
                 // netezirea are sens doar la pachete dese; la pachete rare trimitem tot
                 val smooth = motionIntervalMs < 20
@@ -358,7 +376,7 @@ class HidManager private constructor(private val context: Context) {
         setButton(button, false)
     }
 
-    /** bit: 0 Vol+, 1 Vol-, 2 Mute, 3 Play/Pauză, 4 Acasă, 5 Înapoi */
+    /** bit: 0 Vol+, 1 Vol-, 2 Mute, 3 Play/Pauză, 4 următoarea, 5 anterioara, 6 derulare înainte, 7 înapoi */
     fun media(bit: Int) = sender.execute {
         send(3, byteArrayOf((1 shl bit).toByte()))
         Thread.sleep(30)
@@ -367,7 +385,7 @@ class HidManager private constructor(private val context: Context) {
 
     companion object {
         const val DEFAULT_INTERVAL = 12
-        const val WARMUP_MS = 7000L
+        const val WARMUP_MS = 3000L
 
         @Volatile
         private var instance: HidManager? = null
@@ -381,8 +399,10 @@ class HidManager private constructor(private val context: Context) {
         const val MEDIA_VOL_DOWN = 1
         const val MEDIA_MUTE = 2
         const val MEDIA_PLAY = 3
-        const val MEDIA_HOME = 4
-        const val MEDIA_BACK = 5
+        const val MEDIA_NEXT = 4
+        const val MEDIA_PREV = 5
+        const val MEDIA_FFWD = 6
+        const val MEDIA_REWIND = 7
 
         val REPORT_MAP: ByteArray = intArrayOf(
             // ---- Tastatură (ID 1) ----
@@ -404,15 +424,16 @@ class HidManager private constructor(private val context: Context) {
             0xC0, 0xC0,
             // ---- Taste media (ID 3) ----
             0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x03,
-            0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x06,
+            0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08,
             0x09, 0xE9,             // Vol+
             0x09, 0xEA,             // Vol-
             0x09, 0xE2,             // Mute
             0x09, 0xCD,             // Play/Pauză
-            0x0A, 0x23, 0x02,       // AC Home
-            0x0A, 0x24, 0x02,       // AC Back
+            0x09, 0xB5,             // Piesa următoare
+            0x09, 0xB6,             // Piesa anterioară
+            0x09, 0xB3,             // Derulare înainte
+            0x09, 0xB4,             // Derulare înapoi
             0x81, 0x02,
-            0x95, 0x02, 0x81, 0x01, // completare
             0xC0
         ).map { it.toByte() }.toByteArray()
     }

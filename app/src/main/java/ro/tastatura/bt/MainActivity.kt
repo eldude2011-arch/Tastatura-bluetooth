@@ -256,15 +256,15 @@ class MainActivity : Activity() {
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(buildInput(), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(btn("⌨") { showKeyboard() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(btn("⏎ Enter") { enter() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(btn("Golește") { clearBox() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
 
         root.addView(row(
-            btn("Acasă") { hid.media(HidManager.MEDIA_HOME) },
-            btn("Înapoi") { hid.media(HidManager.MEDIA_BACK) },
-            btn("Vol−") { hid.media(HidManager.MEDIA_VOL_DOWN) },
-            btn("Vol+") { hid.media(HidManager.MEDIA_VOL_UP) },
+            btn("⏮") { hid.media(HidManager.MEDIA_PREV) },
+            btn("⏪") { hid.media(HidManager.MEDIA_REWIND) },
+            btn("⏩") { hid.media(HidManager.MEDIA_FFWD) },
+            btn("⏭") { hid.media(HidManager.MEDIA_NEXT) },
             btn("Mut") { hid.media(HidManager.MEDIA_MUTE) },
             btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }
         ))
