@@ -33,8 +33,25 @@ class HidManager private constructor(private val context: Context) {
 
     private fun onStatus(msg: String) {
         lastStatus = msg
+        log(msg)
         listener?.invoke(msg)
     }
+
+    // ---------- jurnal pentru diagnosticare ----------
+    private val logLines = ArrayDeque<String>()
+    private val timeFmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+    private var connectedAt = 0L
+    private var sendFails = 0
+
+    fun log(msg: String) {
+        synchronized(logLines) {
+            logLines.addLast("${timeFmt.format(java.util.Date())}  $msg")
+            while (logLines.size > 300) logLines.removeFirst()
+        }
+    }
+
+    val logText: String
+        get() = synchronized(logLines) { logLines.joinToString("\n") }
 
     private val main = Handler(Looper.getMainLooper())
     private var started = false
@@ -87,20 +104,48 @@ class HidManager private constructor(private val context: Context) {
             when (state) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     host = device
+                    connectedAt = System.currentTimeMillis()
+                    sendFails = 0
                     prefs.edit().putString("ultimul_dispozitiv", device.address).apply()
                     onStatus("Conectat la ${device.name ?: device.address}")
                 }
                 BluetoothProfile.STATE_CONNECTING -> onStatus("Se conectează…")
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     if (host?.address == device.address) host = null
+                    if (connectedAt > 0) {
+                        val sec = (System.currentTimeMillis() - connectedAt) / 1000.0
+                        log("Conexiunea a durat %.1f s; pachete refuzate: %d".format(sec, sendFails))
+                        connectedAt = 0
+                    }
                     onStatus("Deconectat")
                 }
+                BluetoothProfile.STATE_DISCONNECTING -> log("Se deconectează…")
             }
         }
 
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
+            log("Laptopul cere GET_REPORT tip=$type id=$id")
             val size = when (id.toInt()) { 2 -> 4; 3 -> 1; else -> 8 }
             hid?.replyReport(device, type, id, ByteArray(size))
+        }
+
+        // Unele laptopuri (mai ales Windows) trimit SET_REPORT / SET_PROTOCOL la conectare și
+        // închid legătura dacă nu primesc confirmare. Le confirmăm pe toate.
+        override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray) {
+            log("Laptopul trimite SET_REPORT tip=$type id=$id (${data.size} octeți)")
+            hid?.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
+        }
+
+        override fun onSetProtocol(device: BluetoothDevice, protocol: Byte) {
+            log("Laptopul cere protocol " + if (protocol.toInt() == 0) "BOOT (simplificat)" else "REPORT (normal)")
+        }
+
+        override fun onInterruptData(device: BluetoothDevice, reportId: Byte, data: ByteArray) {
+            log("Date de la laptop: id=$reportId (${data.size} octeți)")
+        }
+
+        override fun onVirtualCableUnplug(device: BluetoothDevice) {
+            log("Laptopul a „scos cablul virtual” (a uitat dispozitivul)")
         }
     }
 
@@ -122,6 +167,7 @@ class HidManager private constructor(private val context: Context) {
                 // Fără setări QoS: limitau debitul și pe unele laptopuri touchpad-ul se bloca.
                 val ok = h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
                 if (!ok) onStatus("Telefonul nu permite modul tastatură Bluetooth (HID)")
+                else log("Cerere de înregistrare HID trimisă")
             }
 
             override fun onServiceDisconnected(profile: Int) {
@@ -225,6 +271,8 @@ class HidManager private constructor(private val context: Context) {
             }
             val ok = send(2, byteArrayOf(b.toByte(), x.toByte(), y.toByte(), w.toByte()))
             if (!ok) {
+                sendFails++
+                if (sendFails == 1 || sendFails % 50 == 0) log("Pachet de mouse refuzat (de $sendFails ori)")
                 // coada e plină: punem mișcarea înapoi și încercăm puțin mai târziu
                 synchronized(motionLock) {
                     accX = (accX + x).coerceIn(-400, 400)

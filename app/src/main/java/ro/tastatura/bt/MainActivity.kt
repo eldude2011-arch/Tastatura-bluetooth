@@ -48,22 +48,27 @@ class MainActivity : Activity() {
         status.text = hid.lastStatus
         hid.listener = { msg -> runOnUiThread { status.text = msg } }
 
+        val perms = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 31) {
-            val perms = arrayOf(
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_ADVERTISE
-            )
-            if (perms.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
-                requestPermissions(perms, 1)
-                return
-            }
+            perms += Manifest.permission.BLUETOOTH_CONNECT
+            perms += Manifest.permission.BLUETOOTH_ADVERTISE
+        }
+        if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
+        val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), 1)
+            return
         }
         startHid()
     }
 
     override fun onRequestPermissionsResult(rc: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(rc, perms, results)
-        if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) {
+        // notificările sunt opționale; contează doar permisiunile Bluetooth
+        val btOk = Build.VERSION.SDK_INT < 31 || listOf(
+            Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE
+        ).all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        if (btOk) {
             startHid()
         } else {
             status.text = "Fără permisiunea Bluetooth aplicația nu poate funcționa."
@@ -101,6 +106,7 @@ class MainActivity : Activity() {
 
     private fun startHid() {
         hid.start()
+        KeepAliveService.start(this)
         refreshDevices()
     }
 
@@ -123,16 +129,26 @@ class MainActivity : Activity() {
         }
 
         status = TextView(this).apply { text = "Pornire…"; textSize = 16f }
-        root.addView(status)
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(status, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(btn("Jurnal") { showLog() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        })
 
         spinner = Spinner(this)
         root.addView(spinner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         root.addView(row(
             btn("Conectează") {
-                devices.getOrNull(spinner.selectedItemPosition)?.let { hid.connect(it) }
+                devices.getOrNull(spinner.selectedItemPosition)?.let {
+                    KeepAliveService.start(this)
+                    hid.connect(it)
+                }
             },
-            btn("Deconectează") { hid.disconnect() },
+            btn("Deconectează") {
+                hid.disconnect()
+                KeepAliveService.stop(this)
+            },
             btn("↻ Listă") { refreshDevices() },
             btn("Fă vizibil") {
                 startActivity(
@@ -285,6 +301,28 @@ class MainActivity : Activity() {
         input.setSelection(marker.length)
         lastText = marker
         ignoreChanges = false
+    }
+
+    /** Arată jurnalul de conexiune, cu buton de copiere (ca să mi-l poți trimite). */
+    private fun showLog() {
+        val text = hid.logText.ifEmpty { "(jurnalul e gol)" }
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextIsSelectable(true)
+            textSize = 12f
+            setPadding(32, 24, 32, 24)
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(tv) }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Jurnal conexiune")
+            .setView(scroll)
+            .setPositiveButton("Copiază") { _, _ ->
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("jurnal", text))
+            }
+            .setNegativeButton("Închide", null)
+            .show()
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun row(vararg views: View) = LinearLayout(this).apply {
