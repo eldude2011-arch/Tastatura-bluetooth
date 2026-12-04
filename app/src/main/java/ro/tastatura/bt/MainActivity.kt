@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -19,6 +20,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -64,6 +66,28 @@ class MainActivity : Activity() {
         } else {
             status.text = "Fără permisiunea Bluetooth aplicația nu poate funcționa."
         }
+    }
+
+    // ---------------- butoanele fizice de volum ----------------
+
+    private var volumeKeysToHost = true
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (volumeKeysToHost && hid.host != null) {
+            when (keyCode) {
+                // fiecare apăsare (și repetarea când ții apăsat) schimbă volumul pe dispozitiv
+                KeyEvent.KEYCODE_VOLUME_UP -> { hid.media(HidManager.MEDIA_VOL_UP); return true }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> { hid.media(HidManager.MEDIA_VOL_DOWN); return true }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (volumeKeysToHost && hid.host != null &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) return true   // nu lăsăm telefonul să-și schimbe propriul volum
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onDestroy() {
@@ -159,6 +183,16 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(sb: SeekBar) {}
             })
         }
+        volumeKeysToHost = prefs.getBoolean("volum_fizic", true)
+        root.addView(CheckBox(this).apply {
+            text = "Butoanele de volum ale telefonului controlează dispozitivul"
+            isChecked = volumeKeysToHost
+            setOnCheckedChangeListener { _, checked ->
+                volumeKeysToHost = checked
+                prefs.edit().putBoolean("volum_fizic", checked).apply()
+            }
+        })
+
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(sensLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
