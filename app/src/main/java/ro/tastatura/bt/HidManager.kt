@@ -8,15 +8,36 @@ import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
  * Face telefonul să apară ca tastatură + mouse + telecomandă media Bluetooth (profil HID Device).
  * Rapoarte: ID 1 = tastatură (8 octeți), ID 2 = mouse (4 octeți), ID 3 = taste media (1 octet).
+ *
+ * Există o singură instanță pentru toată aplicația (HidManager.get), ca legătura Bluetooth
+ * să rămână deschisă când ieși din aplicație, rotești ecranul sau revii în ea.
  */
 @SuppressLint("MissingPermission")
-class HidManager(private val context: Context, private val onStatus: (String) -> Unit) {
+class HidManager private constructor(private val context: Context) {
+
+    /** Ecranul aplicației se abonează aici la mesajele de stare. */
+    @Volatile
+    var listener: ((String) -> Unit)? = null
+
+    @Volatile
+    var lastStatus: String = "Pornire…"
+        private set
+
+    private fun onStatus(msg: String) {
+        lastStatus = msg
+        listener?.invoke(msg)
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var started = false
 
     private val adapter: BluetoothAdapter? =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
@@ -38,13 +59,24 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
             this@HidManager.registered = registered
             if (registered) {
-                onStatus("Pregătit. Alege dispozitivul și apasă Conectează.")
-                val target = pendingConnect
-                    ?: bondedDevices().firstOrNull { it.address == lastAddress }
+                if (host == null) onStatus("Pregătit. Alege dispozitivul și apasă Conectează.")
+                val chosen = pendingConnect
                 pendingConnect = null
-                if (target != null && host == null) {
-                    onStatus("Mă conectez automat la ${target.name ?: target.address}…")
-                    hid?.connect(target)
+                if (chosen != null) {
+                    hid?.connect(chosen)
+                } else {
+                    // Laptopul/TV-ul încearcă adesea să se reconecteze singur. Îi lăsăm 2,5 secunde,
+                    // ca să nu pornim două conexiuni în același timp (de aici veneau întreruperile).
+                    val last = bondedDevices().firstOrNull { it.address == lastAddress }
+                    if (last != null) {
+                        onStatus("Aștept reconectarea la ${last.name ?: last.address}…")
+                        main.postDelayed({
+                            if (host == null && this@HidManager.registered) {
+                                onStatus("Mă conectez automat la ${last.name ?: last.address}…")
+                                hid?.connect(last)
+                            }
+                        }, 2500)
+                    }
                 }
             } else {
                 onStatus("Profil HID neînregistrat")
@@ -72,9 +104,13 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
         }
     }
 
+    /** Se poate apela de câte ori vrei; pornește serviciul HID o singură dată. */
+    @Synchronized
     fun start() {
+        if (started) { onStatus(lastStatus); return }
         val a = adapter ?: return onStatus("Telefonul nu are Bluetooth")
         if (!a.isEnabled) return onStatus("Pornește Bluetooth-ul și redeschide aplicația")
+        started = true
         a.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
                 val h = proxy as BluetoothHidDevice
@@ -91,18 +127,17 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
             override fun onServiceDisconnected(profile: Int) {
                 hid = null
                 registered = false
-                onStatus("Serviciul HID s-a oprit")
+                host = null
+                started = false
+                onStatus("Serviciul HID s-a oprit. Redeschide aplicația.")
             }
         }, BluetoothProfile.HID_DEVICE)
     }
 
-    fun stop() {
-        flusher.shutdownNow()
+    /** Deconectare la cerere (butonul „Deconectează”). Serviciul rămâne pornit. */
+    fun disconnect() {
         val h = hid ?: return
         host?.let { h.disconnect(it) }
-        h.unregisterApp()
-        adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, h)
-        hid = null
     }
 
     fun bondedDevices(): List<BluetoothDevice> =
@@ -237,6 +272,14 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
     }
 
     companion object {
+        @Volatile
+        private var instance: HidManager? = null
+
+        fun get(context: Context): HidManager =
+            instance ?: synchronized(this) {
+                instance ?: HidManager(context.applicationContext).also { instance = it }
+            }
+
         const val MEDIA_VOL_UP = 0
         const val MEDIA_VOL_DOWN = 1
         const val MEDIA_MUTE = 2

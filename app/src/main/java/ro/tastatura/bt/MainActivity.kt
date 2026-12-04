@@ -43,8 +43,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        hid = HidManager(this) { msg -> runOnUiThread { status.text = msg } }
+        hid = HidManager.get(this)
         setContentView(buildUi())
+        status.text = hid.lastStatus
+        hid.listener = { msg -> runOnUiThread { status.text = msg } }
 
         if (Build.VERSION.SDK_INT >= 31) {
             val perms = arrayOf(
@@ -91,7 +93,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        hid.stop()
+        // NU închidem legătura: rămâne deschisă cât timp aplicația trăiește în fundal,
+        // ca la revenire să meargă imediat. Doar ne dezabonăm de la mesaje.
+        hid.listener = null
         super.onDestroy()
     }
 
@@ -128,7 +132,8 @@ class MainActivity : Activity() {
             btn("Conectează") {
                 devices.getOrNull(spinner.selectedItemPosition)?.let { hid.connect(it) }
             },
-            btn("Reîmprospătează") { refreshDevices() },
+            btn("Deconectează") { hid.disconnect() },
+            btn("↻ Listă") { refreshDevices() },
             btn("Fă vizibil") {
                 startActivity(
                     Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
