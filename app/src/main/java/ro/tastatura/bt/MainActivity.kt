@@ -34,6 +34,10 @@ class MainActivity : Activity() {
     private var devices: List<BluetoothDevice> = emptyList()
     private var ignoreChanges = false
 
+    // previzualizarea a ceea ce s-a trimis
+    private lateinit var preview: TextView
+    private val sentText = StringBuilder()
+
     // Câmpul de text păstrează mereu 2 spații, ca să putem detecta și Backspace.
     private val sentinel = "  "
 
@@ -111,6 +115,16 @@ class MainActivity : Activity() {
             }
         ))
 
+        preview = TextView(this).apply {
+            hint = "Aici vezi ce ai scris (ține apăsat ca să golești)"
+            textSize = 18f
+            minLines = 1
+            gravity = android.view.Gravity.BOTTOM
+            setBackgroundColor(0xFF1E1E1E.toInt())
+            setPadding(16, 12, 16, 12)
+            setOnLongClickListener { sentText.clear(); updatePreview(); true }
+        }
+        root.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
         root.addView(buildInput(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         root.addView(row(
@@ -120,8 +134,8 @@ class MainActivity : Activity() {
             btn("↑") { hid.key(KeyMap.UP) },
             btn("↓") { hid.key(KeyMap.DOWN) },
             btn("→") { hid.key(KeyMap.RIGHT) },
-            btn("⌫") { hid.key(KeyMap.BACKSPACE) },
-            btn("⏎") { hid.key(KeyMap.ENTER) }
+            btn("⌫") { backspace() },
+            btn("⏎") { enter() }
         ))
 
         root.addView(row(
@@ -179,7 +193,7 @@ class MainActivity : Activity() {
         imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         setText(sentinel)
         setSelection(sentinel.length)
-        setOnEditorActionListener { _, _, _ -> hid.key(KeyMap.ENTER); true }
+        setOnEditorActionListener { _, _, _ -> enter(); true }
 
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -190,11 +204,11 @@ class MainActivity : Activity() {
                 when {
                     t.startsWith(sentinel) -> {
                         val added = t.substring(sentinel.length)
-                        if (added.isNotEmpty()) hid.typeText(added)
+                        if (added.isNotEmpty()) typeOut(added)
                     }
                     t.length < sentinel.length ->
-                        repeat(sentinel.length - t.length) { hid.key(KeyMap.BACKSPACE) }
-                    else -> hid.typeText(t.trim())
+                        repeat(sentinel.length - t.length) { backspace() }
+                    else -> typeOut(t.trim())
                 }
                 ignoreChanges = true
                 s.replace(0, s.length, sentinel)
@@ -202,6 +216,34 @@ class MainActivity : Activity() {
                 ignoreChanges = false
             }
         })
+    }
+
+    // ---------------- trimitere text + previzualizare ----------------
+
+    private fun typeOut(text: String) {
+        hid.typeText(text)
+        // arătăm exact ce pleacă (fără diacritice, ca pe dispozitiv)
+        KeyMap.normalize(text).filter { KeyMap.lookup(it) != null }.let { sentText.append(it) }
+        updatePreview()
+    }
+
+    private fun backspace() {
+        hid.key(KeyMap.BACKSPACE)
+        if (sentText.isNotEmpty()) sentText.deleteCharAt(sentText.length - 1)
+        updatePreview()
+    }
+
+    private fun enter() {
+        hid.key(KeyMap.ENTER)
+        sentText.append('\n')
+        updatePreview()
+    }
+
+    private fun updatePreview() {
+        // păstrăm doar finalul, ca să nu crească la nesfârșit
+        if (sentText.length > 2000) sentText.delete(0, sentText.length - 1000)
+        // arătăm ultimele 3 rânduri, maximum ~100 de caractere, ca să se vadă mereu ce scrii acum
+        preview.text = sentText.takeLast(100).toString().split('\n').takeLast(3).joinToString("\n")
     }
 
     private fun row(vararg views: View) = LinearLayout(this).apply {
