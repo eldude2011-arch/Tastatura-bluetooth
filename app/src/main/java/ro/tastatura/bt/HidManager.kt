@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Face telefonul să apară ca tastatură + mouse + telecomandă media Bluetooth (profil HID Device).
@@ -83,6 +84,7 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
     }
 
     fun stop() {
+        flusher.shutdownNow()
         val h = hid ?: return
         host?.let { h.disconnect(it) }
         h.unregisterApp()
@@ -128,14 +130,52 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
 
     fun key(code: Int, mod: Int = 0) = sender.execute { pressRaw(code, mod) }
 
-    fun mouse(buttons: Int, dx: Int, dy: Int, wheel: Int) = sender.execute {
-        send(2, byteArrayOf(buttons.toByte(), clamp(dx), clamp(dy), clamp(wheel)))
+    // ---------- mouse: mișcările se adună și pleacă într-un singur pachet la fiecare 10 ms ----------
+
+    private val motionLock = Any()
+    private var accX = 0
+    private var accY = 0
+    private var accWheel = 0
+
+    @Volatile
+    private var buttons = 0
+
+    private val flusher = Executors.newSingleThreadScheduledExecutor().also {
+        it.scheduleAtFixedRate({ flushMotion() }, 10, 10, TimeUnit.MILLISECONDS)
+    }
+
+    /** Adaugă mișcare; nu trimite imediat, ca să nu se umple coada Bluetooth. */
+    fun move(dx: Int, dy: Int, wheel: Int) {
+        synchronized(motionLock) {
+            accX += dx; accY += dy; accWheel += wheel
+        }
+    }
+
+    private fun flushMotion() {
+        try {
+            val x: Int
+            val y: Int
+            val w: Int
+            synchronized(motionLock) {
+                if (host == null) { accX = 0; accY = 0; accWheel = 0; return }
+                if (accX == 0 && accY == 0 && accWheel == 0) return
+                x = accX.coerceIn(-127, 127)
+                y = accY.coerceIn(-127, 127)
+                w = accWheel.coerceIn(-127, 127)
+                accX -= x; accY -= y; accWheel -= w
+            }
+            send(2, byteArrayOf(buttons.toByte(), x.toByte(), y.toByte(), w.toByte()))
+        } catch (_: Exception) {
+            // nu lăsăm o eroare să oprească trimiterea periodică
+        }
     }
 
     /** button: 1 = stânga, 2 = dreapta */
     fun click(button: Int) = sender.execute {
+        buttons = button
         send(2, byteArrayOf(button.toByte(), 0, 0, 0))
         Thread.sleep(20)
+        buttons = 0
         send(2, ByteArray(4))
     }
 
@@ -145,8 +185,6 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
         Thread.sleep(30)
         send(3, byteArrayOf(0))
     }
-
-    private fun clamp(v: Int): Byte = v.coerceIn(-127, 127).toByte()
 
     companion object {
         const val MEDIA_VOL_UP = 0

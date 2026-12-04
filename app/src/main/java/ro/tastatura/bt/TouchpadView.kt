@@ -6,21 +6,36 @@ import android.graphics.Paint
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
-import kotlin.math.roundToInt
+import kotlin.math.hypot
+import kotlin.math.min
 
 /**
  * Un deget = mișcă cursorul, atingere scurtă = click stânga,
  * două degete = scroll, atingere scurtă cu două degete = click dreapta.
+ *
+ * Pentru o mișcare fluidă:
+ *  - se folosesc toate punctele intermediare raportate de ecran (istoric),
+ *  - fracțiunile de pixel se păstrează (nu se pierd mișcările mici),
+ *  - accelerație: mișcare lentă = precizie, mișcare rapidă = distanță mare,
+ *  - distanțele se calculează în dp, deci merge la fel pe orice ecran.
  */
 class TouchpadView(context: Context, private val hid: HidManager) : View(context) {
 
+    /** 0.5 … 3.0, setat din bara de sensibilitate */
+    var sensitivity = 1.0f
+
+    private val density = resources.displayMetrics.density
+
     private var lastX = 0f
     private var lastY = 0f
+    private var lastT = 0L
     private var downTime = 0L
     private var moved = 0f
-    private var scrollAcc = 0f
     private var maxPointers = 1
-    private val sensitivity = 1.6f
+
+    private var remX = 0f
+    private var remY = 0f
+    private var scrollAcc = 0f
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF8A8A8A.toInt()
@@ -40,44 +55,70 @@ class TouchpadView(context: Context, private val hid: HidManager) : View(context
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                lastX = e.x; lastY = e.y
+                resetAnchor(e.x, e.y, e.eventTime)
                 downTime = e.eventTime
-                moved = 0f; scrollAcc = 0f; maxPointers = 1
+                moved = 0f; maxPointers = 1
+                remX = 0f; remY = 0f; scrollAcc = 0f
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 maxPointers = maxOf(maxPointers, e.pointerCount)
-                lastX = e.getX(0); lastY = e.getY(0)
+                resetAnchor(e.getX(0), e.getY(0), e.eventTime)
+                scrollAcc = 0f
             }
             MotionEvent.ACTION_MOVE -> {
-                val x = e.getX(0)
-                val y = e.getY(0)
-                val dx = x - lastX
-                val dy = y - lastY
-                lastX = x; lastY = y
-                moved += abs(dx) + abs(dy)
-                if (e.pointerCount >= 2) {
-                    scrollAcc += dy
-                    val steps = (scrollAcc / 30f).toInt()
-                    if (steps != 0) {
-                        hid.mouse(0, 0, 0, steps)
-                        scrollAcc -= steps * 30f
-                    }
-                } else {
-                    val mx = (dx * sensitivity).roundToInt()
-                    val my = (dy * sensitivity).roundToInt()
-                    if (mx != 0 || my != 0) hid.mouse(0, mx, my, 0)
+                val twoFingers = e.pointerCount >= 2
+                // punctele intermediare dintre două evenimente
+                for (h in 0 until e.historySize) {
+                    step(e.getHistoricalX(0, h), e.getHistoricalY(0, h), e.getHistoricalEventTime(h), twoFingers)
                 }
+                step(e.getX(0), e.getY(0), e.eventTime, twoFingers)
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 val remaining = if (e.actionIndex == 0) 1 else 0
-                lastX = e.getX(remaining); lastY = e.getY(remaining)
+                resetAnchor(e.getX(remaining), e.getY(remaining), e.eventTime)
             }
             MotionEvent.ACTION_UP -> {
-                if (e.eventTime - downTime < 250 && moved < 30f) {
+                if (e.eventTime - downTime < 250 && moved < 12f * density) {
                     hid.click(if (maxPointers >= 2) 2 else 1)
                 }
             }
         }
         return true
+    }
+
+    private fun resetAnchor(x: Float, y: Float, t: Long) {
+        lastX = x; lastY = y; lastT = t
+    }
+
+    private fun step(x: Float, y: Float, t: Long, twoFingers: Boolean) {
+        val dx = (x - lastX) / density   // în dp
+        val dy = (y - lastY) / density
+        val dt = (t - lastT).coerceAtLeast(1L)
+        lastX = x; lastY = y; lastT = t
+        moved += (abs(dx) + abs(dy)) * density
+
+        if (twoFingers) {
+            // scroll natural: degetele în sus => pagina coboară
+            scrollAcc += dy
+            val stepDp = 14f
+            val steps = (scrollAcc / stepDp).toInt()
+            if (steps != 0) {
+                hid.move(0, 0, steps)
+                scrollAcc -= steps * stepDp
+            }
+            return
+        }
+
+        // accelerație: viteza în dp/ms
+        val speed = hypot(dx, dy) / dt
+        val gain = sensitivity * (0.8f + 1.6f * min(speed, 1.5f))
+
+        val fx = dx * gain + remX
+        val fy = dy * gain + remY
+        val ix = fx.toInt()
+        val iy = fy.toInt()
+        remX = fx - ix          // păstrăm fracțiunea pentru data viitoare
+        remY = fy - iy
+        if (ix != 0 || iy != 0) hid.move(ix, iy, 0)
     }
 }

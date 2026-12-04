@@ -20,6 +20,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 
@@ -128,9 +129,34 @@ class MainActivity : Activity() {
             btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }
         ))
 
+        val touchpad = TouchpadView(this, hid)
+        val prefs = getSharedPreferences("setari", MODE_PRIVATE)
+        // bara 0..25  =>  sensibilitate 0.5 … 3.0
+        val savedStep = prefs.getInt("sensibilitate", 5)
+        touchpad.sensitivity = 0.5f + savedStep / 10f
+        val sensLabel = TextView(this).apply { text = "Sensibilitate: %.1f".format(touchpad.sensitivity) }
+        val seek = SeekBar(this).apply {
+            max = 25
+            progress = savedStep
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
+                    touchpad.sensitivity = 0.5f + value / 10f
+                    sensLabel.text = "Sensibilitate: %.1f".format(touchpad.sensitivity)
+                    prefs.edit().putInt("sensibilitate", value).apply()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+        }
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(sensLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(seek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
+
         root.addView(
-            TouchpadView(this, hid),
-            LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = 12; bottomMargin = 12 }
+            touchpad,
+            LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = 8; bottomMargin = 12 }
         )
 
         root.addView(row(
