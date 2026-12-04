@@ -1,0 +1,188 @@
+package ro.tastatura.bt
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.inputmethod.EditorInfo
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.Spinner
+import android.widget.TextView
+
+@SuppressLint("MissingPermission", "SetTextI18n")
+class MainActivity : Activity() {
+
+    private lateinit var hid: HidManager
+    private lateinit var status: TextView
+    private lateinit var spinner: Spinner
+    private var devices: List<BluetoothDevice> = emptyList()
+    private var ignoreChanges = false
+
+    // Câmpul de text păstrează mereu 2 spații, ca să putem detecta și Backspace.
+    private val sentinel = "  "
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        hid = HidManager(this) { msg -> runOnUiThread { status.text = msg } }
+        setContentView(buildUi())
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            val perms = arrayOf(
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_ADVERTISE
+            )
+            if (perms.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
+                requestPermissions(perms, 1)
+                return
+            }
+        }
+        startHid()
+    }
+
+    override fun onRequestPermissionsResult(rc: Int, perms: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(rc, perms, results)
+        if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) {
+            startHid()
+        } else {
+            status.text = "Fără permisiunea Bluetooth aplicația nu poate funcționa."
+        }
+    }
+
+    override fun onDestroy() {
+        hid.stop()
+        super.onDestroy()
+    }
+
+    private fun startHid() {
+        hid.start()
+        refreshDevices()
+    }
+
+    private fun refreshDevices() {
+        devices = hid.bondedDevices()
+        val names = devices.map { it.name ?: it.address }
+            .ifEmpty { listOf("(niciun dispozitiv asociat)") }
+        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+    }
+
+    // ---------------- interfață ----------------
+
+    private fun buildUi(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 24, 24, 24)
+        }
+
+        status = TextView(this).apply { text = "Pornire…"; textSize = 16f }
+        root.addView(status)
+
+        spinner = Spinner(this)
+        root.addView(spinner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        root.addView(row(
+            btn("Conectează") {
+                devices.getOrNull(spinner.selectedItemPosition)?.let { hid.connect(it) }
+            },
+            btn("Reîmprospătează") { refreshDevices() },
+            btn("Fă vizibil") {
+                startActivity(
+                    Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                        .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
+                )
+            }
+        ))
+
+        root.addView(buildInput(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        root.addView(row(
+            btn("Esc") { hid.key(KeyMap.ESC) },
+            btn("Tab") { hid.key(KeyMap.TAB) },
+            btn("←") { hid.key(KeyMap.LEFT) },
+            btn("↑") { hid.key(KeyMap.UP) },
+            btn("↓") { hid.key(KeyMap.DOWN) },
+            btn("→") { hid.key(KeyMap.RIGHT) },
+            btn("⌫") { hid.key(KeyMap.BACKSPACE) },
+            btn("⏎") { hid.key(KeyMap.ENTER) }
+        ))
+
+        root.addView(row(
+            btn("Acasă") { hid.media(HidManager.MEDIA_HOME) },
+            btn("Înapoi") { hid.media(HidManager.MEDIA_BACK) },
+            btn("Vol−") { hid.media(HidManager.MEDIA_VOL_DOWN) },
+            btn("Vol+") { hid.media(HidManager.MEDIA_VOL_UP) },
+            btn("Mut") { hid.media(HidManager.MEDIA_MUTE) },
+            btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }
+        ))
+
+        root.addView(
+            TouchpadView(this, hid),
+            LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = 12; bottomMargin = 12 }
+        )
+
+        root.addView(row(
+            btn("Click stânga") { hid.click(1) },
+            btn("Click dreapta") { hid.click(2) }
+        ))
+        return root
+    }
+
+    private fun buildInput(): EditText = EditText(this).apply {
+        hint = "Atinge aici și scrie"
+        // fără autocorectare, ca fiecare literă să plece imediat
+        inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        setText(sentinel)
+        setSelection(sentinel.length)
+        setOnEditorActionListener { _, _, _ -> hid.key(KeyMap.ENTER); true }
+
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable) {
+                if (ignoreChanges) return
+                val t = s.toString()
+                when {
+                    t.startsWith(sentinel) -> {
+                        val added = t.substring(sentinel.length)
+                        if (added.isNotEmpty()) hid.typeText(added)
+                    }
+                    t.length < sentinel.length ->
+                        repeat(sentinel.length - t.length) { hid.key(KeyMap.BACKSPACE) }
+                    else -> hid.typeText(t.trim())
+                }
+                ignoreChanges = true
+                s.replace(0, s.length, sentinel)
+                this@apply.setSelection(sentinel.length)
+                ignoreChanges = false
+            }
+        })
+    }
+
+    private fun row(vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        views.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
+    }
+
+    private fun btn(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setPadding(0, 0, 0, 0)
+        setOnClickListener { onClick() }
+    }
+}

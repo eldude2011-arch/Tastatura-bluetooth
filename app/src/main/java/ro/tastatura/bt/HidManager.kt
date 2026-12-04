@@ -1,0 +1,191 @@
+package ro.tastatura.bt
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHidDevice
+import android.bluetooth.BluetoothHidDeviceAppSdpSettings
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.content.Context
+import java.util.concurrent.Executors
+
+/**
+ * Face telefonul să apară ca tastatură + mouse + telecomandă media Bluetooth (profil HID Device).
+ * Rapoarte: ID 1 = tastatură (8 octeți), ID 2 = mouse (4 octeți), ID 3 = taste media (1 octet).
+ */
+@SuppressLint("MissingPermission")
+class HidManager(private val context: Context, private val onStatus: (String) -> Unit) {
+
+    private val adapter: BluetoothAdapter? =
+        (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+    private var hid: BluetoothHidDevice? = null
+    private var registered = false
+    private var pendingConnect: BluetoothDevice? = null
+    private val sender = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    var host: BluetoothDevice? = null
+        private set
+
+    private val callback = object : BluetoothHidDevice.Callback() {
+        override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
+            this@HidManager.registered = registered
+            if (registered) {
+                onStatus("Pregătit. Alege dispozitivul și apasă Conectează.")
+                pendingConnect?.let { hid?.connect(it); pendingConnect = null }
+            } else {
+                onStatus("Profil HID neînregistrat")
+            }
+        }
+
+        override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
+            when (state) {
+                BluetoothProfile.STATE_CONNECTED -> {
+                    host = device
+                    onStatus("Conectat la ${device.name ?: device.address}")
+                }
+                BluetoothProfile.STATE_CONNECTING -> onStatus("Se conectează…")
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    if (host?.address == device.address) host = null
+                    onStatus("Deconectat")
+                }
+            }
+        }
+
+        override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
+            val size = when (id.toInt()) { 2 -> 4; 3 -> 1; else -> 8 }
+            hid?.replyReport(device, type, id, ByteArray(size))
+        }
+    }
+
+    fun start() {
+        val a = adapter ?: return onStatus("Telefonul nu are Bluetooth")
+        if (!a.isEnabled) return onStatus("Pornește Bluetooth-ul și redeschide aplicația")
+        a.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
+            override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                val h = proxy as BluetoothHidDevice
+                hid = h
+                val sdp = BluetoothHidDeviceAppSdpSettings(
+                    "Tastatura BT", "Tastatura si touchpad", "Android",
+                    BluetoothHidDevice.SUBCLASS1_COMBO, REPORT_MAP
+                )
+                val ok = h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
+                if (!ok) onStatus("Telefonul nu permite modul tastatură Bluetooth (HID)")
+            }
+
+            override fun onServiceDisconnected(profile: Int) {
+                hid = null
+                registered = false
+                onStatus("Serviciul HID s-a oprit")
+            }
+        }, BluetoothProfile.HID_DEVICE)
+    }
+
+    fun stop() {
+        val h = hid ?: return
+        host?.let { h.disconnect(it) }
+        h.unregisterApp()
+        adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, h)
+        hid = null
+    }
+
+    fun bondedDevices(): List<BluetoothDevice> =
+        adapter?.bondedDevices?.toList()?.sortedBy { it.name ?: it.address } ?: emptyList()
+
+    fun connect(device: BluetoothDevice) {
+        val h = hid
+        if (h == null || !registered) {
+            pendingConnect = device
+            onStatus("Aștept serviciul HID…")
+            return
+        }
+        host?.let { if (it.address != device.address) h.disconnect(it) }
+        h.connect(device)
+    }
+
+    // ---------- trimitere ----------
+
+    private fun send(id: Int, data: ByteArray) {
+        val h = hid ?: return
+        val d = host ?: return
+        h.sendReport(d, id, data)
+    }
+
+    private fun pressRaw(code: Int, mod: Int) {
+        send(1, byteArrayOf(mod.toByte(), 0, code.toByte(), 0, 0, 0, 0, 0))
+        Thread.sleep(8)
+        send(1, ByteArray(8))
+        Thread.sleep(8)
+    }
+
+    fun typeText(text: String) = sender.execute {
+        for (c in KeyMap.normalize(text)) {
+            val k = KeyMap.lookup(c) ?: continue
+            pressRaw(k.first, k.second)
+        }
+    }
+
+    fun key(code: Int, mod: Int = 0) = sender.execute { pressRaw(code, mod) }
+
+    fun mouse(buttons: Int, dx: Int, dy: Int, wheel: Int) = sender.execute {
+        send(2, byteArrayOf(buttons.toByte(), clamp(dx), clamp(dy), clamp(wheel)))
+    }
+
+    /** button: 1 = stânga, 2 = dreapta */
+    fun click(button: Int) = sender.execute {
+        send(2, byteArrayOf(button.toByte(), 0, 0, 0))
+        Thread.sleep(20)
+        send(2, ByteArray(4))
+    }
+
+    /** bit: 0 Vol+, 1 Vol-, 2 Mute, 3 Play/Pauză, 4 Acasă, 5 Înapoi */
+    fun media(bit: Int) = sender.execute {
+        send(3, byteArrayOf((1 shl bit).toByte()))
+        Thread.sleep(30)
+        send(3, byteArrayOf(0))
+    }
+
+    private fun clamp(v: Int): Byte = v.coerceIn(-127, 127).toByte()
+
+    companion object {
+        const val MEDIA_VOL_UP = 0
+        const val MEDIA_VOL_DOWN = 1
+        const val MEDIA_MUTE = 2
+        const val MEDIA_PLAY = 3
+        const val MEDIA_HOME = 4
+        const val MEDIA_BACK = 5
+
+        val REPORT_MAP: ByteArray = intArrayOf(
+            // ---- Tastatură (ID 1) ----
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01,
+            0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
+            0x75, 0x01, 0x95, 0x08, 0x81, 0x02,             // 8 biți modificatori
+            0x95, 0x01, 0x75, 0x08, 0x81, 0x01,             // octet rezervat
+            0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65,
+            0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, // 6 taste
+            0xC0,
+            // ---- Mouse (ID 2) ----
+            0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02,
+            0x09, 0x01, 0xA1, 0x00,
+            0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01,
+            0x95, 0x03, 0x75, 0x01, 0x81, 0x02,             // 3 butoane
+            0x95, 0x01, 0x75, 0x05, 0x81, 0x03,             // completare
+            0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
+            0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06, // X, Y, rotiță
+            0xC0, 0xC0,
+            // ---- Taste media (ID 3) ----
+            0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x03,
+            0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x06,
+            0x09, 0xE9,             // Vol+
+            0x09, 0xEA,             // Vol-
+            0x09, 0xE2,             // Mute
+            0x09, 0xCD,             // Play/Pauză
+            0x0A, 0x23, 0x02,       // AC Home
+            0x0A, 0x24, 0x02,       // AC Back
+            0x81, 0x02,
+            0x95, 0x02, 0x81, 0x01, // completare
+            0xC0
+        ).map { it.toByte() }.toByteArray()
+    }
+}
