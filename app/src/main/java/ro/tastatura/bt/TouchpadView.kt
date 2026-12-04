@@ -11,7 +11,8 @@ import kotlin.math.min
 
 /**
  * Un deget = mișcă cursorul, atingere scurtă = click stânga,
- * două degete = scroll, atingere scurtă cu două degete = click dreapta.
+ * două degete = scroll, atingere scurtă cu două degete = click dreapta,
+ * atinge o dată, apoi atinge din nou imediat și ține degetul jos = drag (ține click stânga apăsat).
  *
  * Pentru o mișcare fluidă:
  *  - se folosesc toate punctele intermediare raportate de ecran (istoric),
@@ -37,6 +38,12 @@ class TouchpadView(context: Context, private val hid: HidManager) : View(context
     private var remY = 0f
     private var scrollAcc = 0f
 
+    // pentru atingere dublă + tragere
+    private var lastTapUp = 0L
+    private var lastTapX = 0f
+    private var lastTapY = 0f
+    private var dragging = false
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF8A8A8A.toInt()
         textSize = 42f
@@ -59,6 +66,11 @@ class TouchpadView(context: Context, private val hid: HidManager) : View(context
                 downTime = e.eventTime
                 moved = 0f; maxPointers = 1
                 remX = 0f; remY = 0f; scrollAcc = 0f
+                val nearLastTap = hypot(e.x - lastTapX, e.y - lastTapY) < 60f * density
+                if (e.eventTime - lastTapUp < 300 && nearLastTap) {
+                    dragging = true
+                    hid.setButton(1, true)
+                }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 maxPointers = maxOf(maxPointers, e.pointerCount)
@@ -78,9 +90,20 @@ class TouchpadView(context: Context, private val hid: HidManager) : View(context
                 resetAnchor(e.getX(remaining), e.getY(remaining), e.eventTime)
             }
             MotionEvent.ACTION_UP -> {
-                if (e.eventTime - downTime < 250 && moved < 12f * density) {
+                if (dragging) {
+                    // eliberăm butonul; dacă nu s-a mișcat, iese un dublu-click
+                    hid.setButton(1, false)
+                    dragging = false
+                    lastTapUp = 0L
+                } else if (e.eventTime - downTime < 250 && moved < 12f * density) {
                     hid.click(if (maxPointers >= 2) 2 else 1)
+                    if (maxPointers == 1) {
+                        lastTapUp = e.eventTime; lastTapX = e.x; lastTapY = e.y
+                    }
                 }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (dragging) { hid.setButton(1, false); dragging = false }
             }
         }
         return true

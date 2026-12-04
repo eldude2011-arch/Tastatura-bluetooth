@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -24,7 +25,7 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 
-@SuppressLint("MissingPermission", "SetTextI18n")
+@SuppressLint("MissingPermission", "SetTextI18n", "ClickableViewAccessibility")
 class MainActivity : Activity() {
 
     private lateinit var hid: HidManager
@@ -160,8 +161,8 @@ class MainActivity : Activity() {
         )
 
         root.addView(row(
-            btn("Click stânga") { hid.click(1) },
-            btn("Click dreapta") { hid.click(2) }
+            holdBtn("Click stânga", 1),
+            holdBtn("Click dreapta", 2)
         ))
         return root
     }
@@ -203,6 +204,19 @@ class MainActivity : Activity() {
     private fun row(vararg views: View) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         views.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
+    }
+
+    /** Buton de mouse care rămâne apăsat cât ții degetul pe el (pentru drag and drop). */
+    private fun holdBtn(label: String, button: Int) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> hid.setButton(button, true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> hid.setButton(button, false)
+            }
+            false
+        }
     }
 
     private fun btn(label: String, onClick: () -> Unit) = Button(this).apply {

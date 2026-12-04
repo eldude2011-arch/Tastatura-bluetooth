@@ -137,8 +137,8 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
     private var accY = 0
     private var accWheel = 0
 
-    @Volatile
     private var buttons = 0
+    private var buttonsDirty = false
 
     private val flusher = Executors.newSingleThreadScheduledExecutor().also {
         it.scheduleAtFixedRate({ flushMotion() }, 10, 10, TimeUnit.MILLISECONDS)
@@ -156,27 +156,39 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
             val x: Int
             val y: Int
             val w: Int
+            val b: Int
             synchronized(motionLock) {
-                if (host == null) { accX = 0; accY = 0; accWheel = 0; return }
-                if (accX == 0 && accY == 0 && accWheel == 0) return
+                if (host == null) {
+                    accX = 0; accY = 0; accWheel = 0; buttonsDirty = false
+                    return
+                }
+                if (accX == 0 && accY == 0 && accWheel == 0 && !buttonsDirty) return
                 x = accX.coerceIn(-127, 127)
                 y = accY.coerceIn(-127, 127)
                 w = accWheel.coerceIn(-127, 127)
                 accX -= x; accY -= y; accWheel -= w
+                b = buttons
+                buttonsDirty = false
             }
-            send(2, byteArrayOf(buttons.toByte(), x.toByte(), y.toByte(), w.toByte()))
+            send(2, byteArrayOf(b.toByte(), x.toByte(), y.toByte(), w.toByte()))
         } catch (_: Exception) {
             // nu lăsăm o eroare să oprească trimiterea periodică
         }
     }
 
-    /** button: 1 = stânga, 2 = dreapta */
+    /** Apasă (down = true) sau eliberează un buton al mouse-ului. 1 = stânga, 2 = dreapta. */
+    fun setButton(button: Int, down: Boolean) {
+        synchronized(motionLock) {
+            buttons = if (down) buttons or button else buttons and button.inv()
+            buttonsDirty = true
+        }
+    }
+
+    /** Click complet: apasă, așteaptă puțin, eliberează. */
     fun click(button: Int) = sender.execute {
-        buttons = button
-        send(2, byteArrayOf(button.toByte(), 0, 0, 0))
-        Thread.sleep(20)
-        buttons = 0
-        send(2, ByteArray(4))
+        setButton(button, true)
+        Thread.sleep(40)
+        setButton(button, false)
     }
 
     /** bit: 0 Vol+, 1 Vol-, 2 Mute, 3 Play/Pauză, 4 Acasă, 5 Înapoi */
