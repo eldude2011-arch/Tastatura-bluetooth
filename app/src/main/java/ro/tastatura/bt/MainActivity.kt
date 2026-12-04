@@ -34,12 +34,10 @@ class MainActivity : Activity() {
     private var devices: List<BluetoothDevice> = emptyList()
     private var ignoreChanges = false
 
-    // previzualizarea a ceea ce s-a trimis
-    private lateinit var preview: TextView
-    private val sentText = StringBuilder()
-
-    // Câmpul de text păstrează mereu 2 spații, ca să putem detecta și Backspace.
-    private val sentinel = "  "
+    private lateinit var input: EditText
+    // Caracter invizibil ținut mereu la începutul casetei, ca Backspace să meargă și când pare goală.
+    private val marker = "\u200B"
+    private var lastText = marker
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -115,17 +113,12 @@ class MainActivity : Activity() {
             }
         ))
 
-        preview = TextView(this).apply {
-            hint = "Aici vezi ce ai scris (ține apăsat ca să golești)"
-            textSize = 18f
-            minLines = 1
-            gravity = android.view.Gravity.BOTTOM
-            setBackgroundColor(0xFF1E1E1E.toInt())
-            setPadding(16, 12, 16, 12)
-            setOnLongClickListener { sentText.clear(); updatePreview(); true }
-        }
-        root.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
-        root.addView(buildInput(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // caseta de scris: ce scrii rămâne vizibil în ea și ajunge pe dispozitiv
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(buildInput(), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(btn("Golește") { clearBox() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
 
         root.addView(row(
             btn("Esc") { hid.key(KeyMap.ESC) },
@@ -185,65 +178,74 @@ class MainActivity : Activity() {
     }
 
     private fun buildInput(): EditText = EditText(this).apply {
+        input = this
         hint = "Atinge aici și scrie"
-        // fără autocorectare, ca fiecare literă să plece imediat
+        // fără autocorectare, ca fiecare literă să plece imediat; mai multe rânduri, Enter = rând nou
         inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        setText(sentinel)
-        setSelection(sentinel.length)
-        setOnEditorActionListener { _, _, _ -> enter(); true }
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        maxLines = 4
+        setText(marker)
+        setSelection(marker.length)
 
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable) {
                 if (ignoreChanges) return
-                val t = s.toString()
-                when {
-                    t.startsWith(sentinel) -> {
-                        val added = t.substring(sentinel.length)
-                        if (added.isNotEmpty()) typeOut(added)
-                    }
-                    t.length < sentinel.length ->
-                        repeat(sentinel.length - t.length) { backspace() }
-                    else -> typeOut(t.trim())
+                val new = s.toString()
+                val old = lastText
+
+                // ce s-a schimbat față de data trecută: partea comună de la început rămâne,
+                // restul vechi se șterge (Backspace) și restul nou se scrie
+                var common = 0
+                while (common < old.length && common < new.length && old[common] == new[common]) common++
+                val deleted = old.length - common
+                val added = new.substring(common).replace(marker, "")
+                repeat(deleted) { hid.key(KeyMap.BACKSPACE) }
+                if (added.isNotEmpty()) hid.typeText(added)
+
+                // marcajul invizibil trebuie să rămână la început; textul foarte lung se scurtează
+                var fixed = new
+                if (!fixed.startsWith(marker)) fixed = marker + fixed.replace(marker, "")
+                if (fixed.length > 1500) fixed = marker + fixed.takeLast(1000)
+                if (fixed != new) {
+                    ignoreChanges = true
+                    s.replace(0, s.length, fixed)
+                    input.setSelection(fixed.length)
+                    ignoreChanges = false
                 }
-                ignoreChanges = true
-                s.replace(0, s.length, sentinel)
-                this@apply.setSelection(sentinel.length)
-                ignoreChanges = false
+                lastText = fixed
             }
         })
     }
 
-    // ---------------- trimitere text + previzualizare ----------------
-
-    private fun typeOut(text: String) {
-        hid.typeText(text)
-        // arătăm exact ce pleacă (fără diacritice, ca pe dispozitiv)
-        KeyMap.normalize(text).filter { KeyMap.lookup(it) != null }.let { sentText.append(it) }
-        updatePreview()
-    }
+    // ---------------- butoanele ⌫, ⏎ și Golește lucrează prin casetă ----------------
 
     private fun backspace() {
-        hid.key(KeyMap.BACKSPACE)
-        if (sentText.isNotEmpty()) sentText.deleteCharAt(sentText.length - 1)
-        updatePreview()
+        val t = input.text
+        if (t.length > marker.length) {
+            t.delete(t.length - 1, t.length)      // caseta trimite singură Backspace
+            input.setSelection(input.text.length)
+        } else {
+            hid.key(KeyMap.BACKSPACE)              // caseta e goală: trimitem direct
+        }
     }
 
     private fun enter() {
-        hid.key(KeyMap.ENTER)
-        sentText.append('\n')
-        updatePreview()
+        input.text.append("\n")                   // caseta trimite singură Enter
+        input.setSelection(input.text.length)
     }
 
-    private fun updatePreview() {
-        // păstrăm doar finalul, ca să nu crească la nesfârșit
-        if (sentText.length > 2000) sentText.delete(0, sentText.length - 1000)
-        // arătăm ultimele 3 rânduri, maximum ~100 de caractere, ca să se vadă mereu ce scrii acum
-        preview.text = sentText.takeLast(100).toString().split('\n').takeLast(3).joinToString("\n")
+    /** Golește doar caseta de pe telefon; pe dispozitiv nu se șterge nimic. */
+    private fun clearBox() {
+        ignoreChanges = true
+        input.setText(marker)
+        input.setSelection(marker.length)
+        lastText = marker
+        ignoreChanges = false
     }
 
     private fun row(vararg views: View) = LinearLayout(this).apply {

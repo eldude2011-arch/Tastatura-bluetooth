@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
-import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -84,12 +83,8 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
                     "Tastatura BT", "Tastatura si touchpad", "Android",
                     BluetoothHidDevice.SUBCLASS1_COMBO, REPORT_MAP
                 )
-                // cerem latență mică pe canalul spre TV/PC (11,25 ms), ca mișcarea să fie mai fluidă
-                val qos = BluetoothHidDeviceAppQosSettings(
-                    BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT,
-                    800, 9, 0, 11250, BluetoothHidDeviceAppQosSettings.MAX
-                )
-                val ok = h.registerApp(sdp, null, qos, Executors.newSingleThreadExecutor(), callback)
+                // Fără setări QoS: limitau debitul și pe unele laptopuri touchpad-ul se bloca.
+                val ok = h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
                 if (!ok) onStatus("Telefonul nu permite modul tastatură Bluetooth (HID)")
             }
 
@@ -126,10 +121,11 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
 
     // ---------- trimitere ----------
 
-    private fun send(id: Int, data: ByteArray) {
-        val h = hid ?: return
-        val d = host ?: return
-        h.sendReport(d, id, data)
+    /** Întoarce false dacă pachetul n-a putut fi pus în coada Bluetooth (coadă plină). */
+    private fun send(id: Int, data: ByteArray): Boolean {
+        val h = hid ?: return false
+        val d = host ?: return false
+        return h.sendReport(d, id, data)
     }
 
     private fun pressRaw(code: Int, mod: Int) {
@@ -148,7 +144,7 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
 
     fun key(code: Int, mod: Int = 0) = sender.execute { pressRaw(code, mod) }
 
-    // ---------- mouse: mișcările se adună și pleacă într-un singur pachet la fiecare 10 ms ----------
+    // ---------- mouse: mișcările se adună și pleacă într-un singur pachet la fiecare 12 ms ----------
 
     private val motionLock = Any()
     private var accX = 0
@@ -158,8 +154,11 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
     private var buttons = 0
     private var buttonsDirty = false
 
+    // când laptopul nu ține pasul, așteptăm câteva tacturi în loc să umplem coada
+    private var skipTicks = 0
+
     private val flusher = Executors.newSingleThreadScheduledExecutor().also {
-        it.scheduleAtFixedRate({ flushMotion() }, 10, 10, TimeUnit.MILLISECONDS)
+        it.scheduleAtFixedRate({ flushMotion() }, 12, 12, TimeUnit.MILLISECONDS)
     }
 
     /** Adaugă mișcare; nu trimite imediat, ca să nu se umple coada Bluetooth. */
@@ -181,6 +180,7 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
                     return
                 }
                 if (accX == 0 && accY == 0 && accWheel == 0 && !buttonsDirty) return
+                if (skipTicks > 0) { skipTicks--; return }
                 x = smoothPart(accX)
                 y = smoothPart(accY)
                 w = accWheel.coerceIn(-127, 127)
@@ -188,7 +188,17 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
                 b = buttons
                 buttonsDirty = false
             }
-            send(2, byteArrayOf(b.toByte(), x.toByte(), y.toByte(), w.toByte()))
+            val ok = send(2, byteArrayOf(b.toByte(), x.toByte(), y.toByte(), w.toByte()))
+            if (!ok) {
+                // coada e plină: punem mișcarea înapoi și încercăm puțin mai târziu
+                synchronized(motionLock) {
+                    accX = (accX + x).coerceIn(-400, 400)
+                    accY = (accY + y).coerceIn(-400, 400)
+                    accWheel = (accWheel + w).coerceIn(-20, 20)
+                    buttonsDirty = true
+                    skipTicks = 3
+                }
+            }
         } catch (_: Exception) {
             // nu lăsăm o eroare să oprească trimiterea periodică
         }
