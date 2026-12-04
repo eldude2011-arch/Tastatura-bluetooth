@@ -79,6 +79,9 @@ class MainActivity : Activity() {
         val names = devices.map { it.name ?: it.address }
             .ifEmpty { listOf("(niciun dispozitiv asociat)") }
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+        // selectăm automat ultimul dispozitiv folosit
+        val last = devices.indexOfFirst { it.address == hid.lastAddress }
+        if (last >= 0) spinner.setSelection(last)
     }
 
     // ---------------- interfață ----------------

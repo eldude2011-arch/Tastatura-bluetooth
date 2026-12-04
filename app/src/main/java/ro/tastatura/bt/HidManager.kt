@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
+import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -23,6 +24,11 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
     private var hid: BluetoothHidDevice? = null
     private var registered = false
     private var pendingConnect: BluetoothDevice? = null
+    private val prefs = context.getSharedPreferences("setari", Context.MODE_PRIVATE)
+
+    /** Adresa ultimului dispozitiv la care ne-am conectat (pentru conectare automată). */
+    val lastAddress: String?
+        get() = prefs.getString("ultimul_dispozitiv", null)
     private val sender = Executors.newSingleThreadExecutor()
 
     @Volatile
@@ -34,7 +40,13 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
             this@HidManager.registered = registered
             if (registered) {
                 onStatus("Pregătit. Alege dispozitivul și apasă Conectează.")
-                pendingConnect?.let { hid?.connect(it); pendingConnect = null }
+                val target = pendingConnect
+                    ?: bondedDevices().firstOrNull { it.address == lastAddress }
+                pendingConnect = null
+                if (target != null && host == null) {
+                    onStatus("Mă conectez automat la ${target.name ?: target.address}…")
+                    hid?.connect(target)
+                }
             } else {
                 onStatus("Profil HID neînregistrat")
             }
@@ -44,6 +56,7 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
             when (state) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     host = device
+                    prefs.edit().putString("ultimul_dispozitiv", device.address).apply()
                     onStatus("Conectat la ${device.name ?: device.address}")
                 }
                 BluetoothProfile.STATE_CONNECTING -> onStatus("Se conectează…")
@@ -71,7 +84,12 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
                     "Tastatura BT", "Tastatura si touchpad", "Android",
                     BluetoothHidDevice.SUBCLASS1_COMBO, REPORT_MAP
                 )
-                val ok = h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
+                // cerem latență mică pe canalul spre TV/PC (11,25 ms), ca mișcarea să fie mai fluidă
+                val qos = BluetoothHidDeviceAppQosSettings(
+                    BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT,
+                    800, 9, 0, 11250, BluetoothHidDeviceAppQosSettings.MAX
+                )
+                val ok = h.registerApp(sdp, null, qos, Executors.newSingleThreadExecutor(), callback)
                 if (!ok) onStatus("Telefonul nu permite modul tastatură Bluetooth (HID)")
             }
 
@@ -163,8 +181,8 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
                     return
                 }
                 if (accX == 0 && accY == 0 && accWheel == 0 && !buttonsDirty) return
-                x = accX.coerceIn(-127, 127)
-                y = accY.coerceIn(-127, 127)
+                x = smoothPart(accX)
+                y = smoothPart(accY)
                 w = accWheel.coerceIn(-127, 127)
                 accX -= x; accY -= y; accWheel -= w
                 b = buttons
@@ -174,6 +192,16 @@ class HidManager(private val context: Context, private val onStatus: (String) ->
         } catch (_: Exception) {
             // nu lăsăm o eroare să oprească trimiterea periodică
         }
+    }
+
+    /**
+     * Netezire: când degetul raportează mișcarea în salturi, nu trimitem tot saltul într-un pachet,
+     * ci cam 60% acum și restul în pachetele următoare. Mișcarea iese mai uniformă.
+     */
+    private fun smoothPart(acc: Int): Int {
+        if (acc in -2..2) return acc
+        val part = (acc * 0.6f).toInt()
+        return part.coerceIn(-127, 127)
     }
 
     /** Apasă (down = true) sau eliberează un buton al mouse-ului. 1 = stânga, 2 = dreapta. */
