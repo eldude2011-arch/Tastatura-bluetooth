@@ -262,8 +262,8 @@ class MainActivity : Activity() {
 
         root.addView(row(
             btn("⏮") { hid.media(HidManager.MEDIA_PREV) },
-            btn("⏪") { hid.media(HidManager.MEDIA_REWIND) },
-            btn("⏩") { hid.media(HidManager.MEDIA_FFWD) },
+            btn("←") { hid.key(KeyMap.LEFT) },
+            btn("→") { hid.key(KeyMap.RIGHT) },
             btn("⏭") { hid.media(HidManager.MEDIA_NEXT) },
             btn("Mut") { hid.media(HidManager.MEDIA_MUTE) },
             btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }

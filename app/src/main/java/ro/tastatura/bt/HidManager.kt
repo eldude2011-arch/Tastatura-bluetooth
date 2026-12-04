@@ -111,17 +111,29 @@ class HidManager private constructor(private val context: Context) {
                     motionIntervalMs = prefs.getInt("interval_${device.address}", DEFAULT_INTERVAL)
                     log("Interval pachete mouse: $motionIntervalMs ms")
                     prefs.edit().putString("ultimul_dispozitiv", device.address).apply()
-                    startWarmup(device)
+                    onStatus("Conectat la ${device.name ?: device.address}")
                 }
                 BluetoothProfile.STATE_CONNECTING -> onStatus("Se conectează…")
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     if (host?.address == device.address) host = null
+                    var lastedSec = 0.0
                     if (connectedAt > 0) {
-                        val sec = (System.currentTimeMillis() - connectedAt) / 1000.0
-                        log("Conexiunea a durat %.1f s; pachete refuzate: %d".format(sec, sendFails))
+                        lastedSec = (System.currentTimeMillis() - connectedAt) / 1000.0
+                        log("Conexiunea a durat %.1f s; pachete refuzate: %d".format(lastedSec, sendFails))
                         connectedAt = 0
                     }
-                    onStatus("Deconectat")
+                    // o conexiune care a ținut mai mult de 20 s resetează numărul de încercări
+                    if (lastedSec > 20) reconnectAttempts = 0
+                    if (!userDisconnected && reconnectAttempts < MAX_RECONNECTS && registered) {
+                        reconnectAttempts++
+                        onStatus("Legătura a căzut, reconectez ($reconnectAttempts/$MAX_RECONNECTS)…")
+                        // așteptăm puțin: poate laptopul se reconectează singur
+                        main.postDelayed({
+                            if (host == null && !userDisconnected && registered) hid?.connect(device)
+                        }, 3000)
+                    } else {
+                        onStatus("Deconectat")
+                    }
                 }
                 BluetoothProfile.STATE_DISCONNECTING -> log("Se deconectează…")
             }
@@ -185,7 +197,11 @@ class HidManager private constructor(private val context: Context) {
     }
 
     /** Deconectare la cerere (butonul „Deconectează”). Serviciul rămâne pornit. */
+    private var userDisconnected = false
+    private var reconnectAttempts = 0
+
     fun disconnect() {
+        userDisconnected = true
         val h = hid ?: return
         host?.let { h.disconnect(it) }
     }
@@ -194,6 +210,8 @@ class HidManager private constructor(private val context: Context) {
         adapter?.bondedDevices?.toList()?.sortedBy { it.name ?: it.address } ?: emptyList()
 
     fun connect(device: BluetoothDevice) {
+        userDisconnected = false
+        reconnectAttempts = 0
         val h = hid
         if (h == null || !registered) {
             pendingConnect = device
@@ -384,7 +402,8 @@ class HidManager private constructor(private val context: Context) {
     }
 
     companion object {
-        const val DEFAULT_INTERVAL = 12
+        const val DEFAULT_INTERVAL = 40
+        const val MAX_RECONNECTS = 3
         const val WARMUP_MS = 3000L
 
         @Volatile
