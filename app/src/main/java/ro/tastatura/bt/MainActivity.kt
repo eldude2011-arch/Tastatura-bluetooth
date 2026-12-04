@@ -187,11 +187,11 @@ class MainActivity : Activity() {
         menu.addView(row(
             btn("Esc") { hid.key(KeyMap.ESC) },
             btn("Tab") { hid.key(KeyMap.TAB) },
-            btn("←") { hid.key(KeyMap.LEFT) },
-            btn("↑") { hid.key(KeyMap.UP) },
-            btn("↓") { hid.key(KeyMap.DOWN) },
-            btn("→") { hid.key(KeyMap.RIGHT) },
-            btn("⌫") { backspace() },
+            repeatBtn("←") { hid.key(KeyMap.LEFT) },
+            repeatBtn("↑") { hid.key(KeyMap.UP) },
+            repeatBtn("↓") { hid.key(KeyMap.DOWN) },
+            repeatBtn("→") { hid.key(KeyMap.RIGHT) },
+            repeatBtn("⌫") { backspace() },
             btn("⏎") { enter() }
         ))
 
@@ -262,8 +262,8 @@ class MainActivity : Activity() {
 
         root.addView(row(
             btn("⏮") { hid.media(HidManager.MEDIA_PREV) },
-            btn("←") { hid.key(KeyMap.LEFT) },
-            btn("→") { hid.key(KeyMap.RIGHT) },
+            repeatBtn("←") { hid.key(KeyMap.LEFT) },
+            repeatBtn("→") { hid.key(KeyMap.RIGHT) },
             btn("⏭") { hid.media(HidManager.MEDIA_NEXT) },
             btn("Mut") { hid.media(HidManager.MEDIA_MUTE) },
             btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }
@@ -388,6 +388,32 @@ class MainActivity : Activity() {
     }
 
     /** Buton de mouse care rămâne apăsat cât ții degetul pe el (pentru drag and drop). */
+    /**
+     * Buton care se repetă cât îl ții apăsat (ca o tastă ținută apăsată):
+     * o apăsare imediat, apoi după 0,4 s câte una la fiecare 0,12 s, până ridici degetul.
+     */
+    private fun repeatBtn(label: String, action: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setPadding(0, 0, 0, 0)
+        val repeater = object : Runnable {
+            override fun run() {
+                action()
+                postDelayed(this, 120)
+            }
+        }
+        setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    action()
+                    postDelayed(repeater, 400)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> removeCallbacks(repeater)
+            }
+            false
+        }
+    }
+
     private fun holdBtn(label: String, button: Int) = Button(this).apply {
         text = label
         isAllCaps = false
