@@ -110,7 +110,7 @@ class HidManager private constructor(private val context: Context) {
                     motionIntervalMs = prefs.getInt("interval_${device.address}", DEFAULT_INTERVAL)
                     log("Interval pachete mouse: $motionIntervalMs ms")
                     prefs.edit().putString("ultimul_dispozitiv", device.address).apply()
-                    onStatus("Conectat la ${device.name ?: device.address}")
+                    startWarmup(device)
                 }
                 BluetoothProfile.STATE_CONNECTING -> onStatus("Se conectează…")
                 BluetoothProfile.STATE_DISCONNECTED -> {
@@ -243,6 +243,27 @@ class HidManager private constructor(private val context: Context) {
     private var lastSendAt = 0L
     private var backoffUntil = 0L
 
+    // ---------- pauză după conectare ----------
+    // În primele secunde laptopul încă negociază legătura; mișcările trimise atunci o pot strica.
+    @Volatile
+    private var warmupUntil = 0L
+
+    private fun startWarmup(device: BluetoothDevice) {
+        val name = device.name ?: device.address
+        warmupUntil = android.os.SystemClock.uptimeMillis() + WARMUP_MS
+        log("Pauză de ${WARMUP_MS / 1000} s după conectare")
+        fun tick(left: Int) {
+            if (host?.address != device.address) return       // s-a deconectat între timp
+            if (left <= 0) {
+                onStatus("Conectat la $name")
+            } else {
+                onStatus("Conectat la $name — touchpad gata în $left s")
+                main.postDelayed({ tick(left - 1) }, 1000)
+            }
+        }
+        main.post { tick((WARMUP_MS / 1000).toInt()) }
+    }
+
     private val motionLock = Any()
     private var accX = 0
     private var accY = 0
@@ -277,6 +298,11 @@ class HidManager private constructor(private val context: Context) {
                 }
                 if (accX == 0 && accY == 0 && accWheel == 0 && !buttonsDirty) return
                 val now = android.os.SystemClock.uptimeMillis()
+                if (now < warmupUntil) {
+                    // în pauza de după conectare aruncăm mișcarea, ca să nu se adune și să sară cursorul
+                    accX = 0; accY = 0; accWheel = 0
+                    if (!buttonsDirty) return
+                }
                 // apăsarea/eliberarea butoanelor pleacă imediat; mișcarea doar la interval
                 if (!buttonsDirty && (now - lastSendAt < motionIntervalMs || now < backoffUntil)) return
                 lastSendAt = now
@@ -341,6 +367,7 @@ class HidManager private constructor(private val context: Context) {
 
     companion object {
         const val DEFAULT_INTERVAL = 12
+        const val WARMUP_MS = 4000L
 
         @Volatile
         private var instance: HidManager? = null
