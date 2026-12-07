@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Iconița: un touchpad cu două butoane și un mic simbol Bluetooth în colțul din dreapta sus. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- corpul touchpad-ului -->
+    <path
+        android:fillColor="#37474F"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3"
+        android:pathData="M35,36 L73,36 A5,5 0 0 1 78,41 L78,69 A5,5 0 0 1 73,74 L35,74 A5,5 0 0 1 30,69 L30,41 A5,5 0 0 1 35,36 Z" />
+    <!-- linia butoanelor și despărțitorul dintre ele -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.5"
+        android:pathData="M30,64 L78,64 M54,64 L54,74" />
+    <!-- insigna Bluetooth -->
+    <path
+        android:fillColor="#2196F3"
+        android:strokeColor="#263238"
+        android:strokeWidth="2.5"
+        android:pathData="M70,40 m-11,0 a11,11 0 1 0 22,0 a11,11 0 1 0 -22,0" />
+    <group
+        android:scaleX="0.7"
+        android:scaleY="0.7"
+        android:translateX="61.6"
+        android:translateY="31.6">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M17.71,7.71L12,2h-1v7.59L6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 11,14.41V22h1l5.71,-5.71 -4.3,-4.29 4.3,-4.29zM13,5.83l1.88,1.88L13,9.59V5.83zM14.88,16.29L13,18.17v-3.76l1.88,1.88z" />
+    </group>
+</vector>

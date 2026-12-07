@@ -109,9 +109,13 @@ class HidManager private constructor(private val context: Context) {
                     firstMotionAfterConnect = true
                     // fiecare dispozitiv își are intervalul lui (unele laptopuri vor pachete mai rare)
                     motionIntervalMs = prefs.getInt("interval_${device.address}", DEFAULT_INTERVAL)
-                    log("Interval pachete mouse: $motionIntervalMs ms")
+                    warmupSec = prefs.getInt("pauza_${device.address}", 0)
+                    smoothStart = prefs.getBoolean("pornire_lina_${device.address}", true)
+                    log("Interval pachete mouse: $motionIntervalMs ms; pauză după conectare: $warmupSec s; " +
+                        "pornire lină: " + if (smoothStart) "da" else "nu")
                     prefs.edit().putString("ultimul_dispozitiv", device.address).apply()
                     onStatus("Conectat la ${device.name ?: device.address}")
+                    if (warmupSec > 0) startWarmup(device)
                 }
                 BluetoothProfile.STATE_CONNECTING -> onStatus("Se conectează…")
                 BluetoothProfile.STATE_DISCONNECTED -> {
@@ -267,10 +271,21 @@ class HidManager private constructor(private val context: Context) {
     @Volatile
     private var warmupUntil = 0L
 
+    /** Pauza după conectare, în secunde (0 = fără pauză). Se ține minte pentru fiecare dispozitiv. */
+    @Volatile
+    var warmupSec = 0
+        private set
+
+    fun setWarmup(sec: Int) {
+        warmupSec = sec
+        host?.let { prefs.edit().putInt("pauza_${it.address}", sec).apply() }
+    }
+
     private fun startWarmup(device: BluetoothDevice) {
         val name = device.name ?: device.address
-        warmupUntil = android.os.SystemClock.uptimeMillis() + WARMUP_MS
-        log("Pauză de ${WARMUP_MS / 1000} s după conectare")
+        val sec = warmupSec
+        warmupUntil = android.os.SystemClock.uptimeMillis() + sec * 1000L
+        log("Pauză de $sec s după conectare")
         fun tick(left: Int) {
             if (host?.address != device.address) return       // s-a deconectat între timp
             if (left <= 0) {
@@ -280,7 +295,7 @@ class HidManager private constructor(private val context: Context) {
                 main.postDelayed({ tick(left - 1) }, 1000)
             }
         }
-        main.post { tick((WARMUP_MS / 1000).toInt()) }
+        main.post { tick(sec) }
     }
 
     private val motionLock = Any()
@@ -303,11 +318,24 @@ class HidManager private constructor(private val context: Context) {
     private var rampUntil = 0L
     private var firstMotionAfterConnect = true
 
+    /** Pornirea lină se poate opri din setări; se ține minte pentru fiecare dispozitiv. */
+    @Volatile
+    var smoothStart = true
+        private set
+
+    fun setSmoothStart(on: Boolean) {
+        smoothStart = on
+        if (!on) rampUntil = 0
+        host?.let { prefs.edit().putBoolean("pornire_lina_${it.address}", on).apply() }
+    }
+
     fun move(dx: Int, dy: Int, wheel: Int) {
         synchronized(motionLock) {
             val now = android.os.SystemClock.uptimeMillis()
             if (now >= warmupUntil) {
-                if (firstMotionAfterConnect) {
+                if (!smoothStart) {
+                    firstMotionAfterConnect = false
+                } else if (firstMotionAfterConnect) {
                     rampUntil = now + 1500
                     firstMotionAfterConnect = false
                     log("Prima mișcare după conectare: pornire lină 1,5 s")
@@ -404,7 +432,6 @@ class HidManager private constructor(private val context: Context) {
     companion object {
         const val DEFAULT_INTERVAL = 40
         const val MAX_RECONNECTS = 3
-        const val WARMUP_MS = 3000L
 
         @Volatile
         private var instance: HidManager? = null

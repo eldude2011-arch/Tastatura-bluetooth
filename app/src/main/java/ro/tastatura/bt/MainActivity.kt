@@ -38,12 +38,21 @@ class MainActivity : Activity() {
 
     private lateinit var intervalLabel: TextView
     private lateinit var intervalSeek: SeekBar
+    private lateinit var warmupLabel: TextView
+    private lateinit var warmupSeek: SeekBar
+    private lateinit var smoothCheck: CheckBox
+    private var syncing = false
 
-    /** Bara de interval arată valoarea dispozitivului conectat acum. */
+    /** Setările ținute pe dispozitiv arată valorile dispozitivului conectat acum. */
     private fun syncIntervalSeek() {
+        syncing = true
         val ms = hid.motionIntervalMs
         intervalSeek.progress = (ms - 8).coerceIn(0, 52)
         intervalLabel.text = "Interval: $ms ms"
+        warmupSeek.progress = hid.warmupSec.coerceIn(0, 5)
+        warmupLabel.text = "Pauză după conectare: ${hid.warmupSec} s"
+        smoothCheck.isChecked = hid.smoothStart
+        syncing = false
     }
 
     private lateinit var input: EditText
@@ -185,8 +194,8 @@ class MainActivity : Activity() {
         ))
 
         menu.addView(row(
-            btn("Esc") { hid.key(KeyMap.ESC) },
-            btn("Tab") { hid.key(KeyMap.TAB) },
+            btn("⏮") { hid.media(HidManager.MEDIA_PREV) },
+            btn("⏭") { hid.media(HidManager.MEDIA_NEXT) },
             repeatBtn("←") { hid.key(KeyMap.LEFT) },
             repeatBtn("↑") { hid.key(KeyMap.UP) },
             repeatBtn("↓") { hid.key(KeyMap.DOWN) },
@@ -234,12 +243,42 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(sb: SeekBar) {}
             })
         }
-        syncIntervalSeek()
         menu.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(intervalLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(intervalSeek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        // pauză după conectare: 0 … 5 s (0 = fără pauză), ținută minte pentru fiecare dispozitiv
+        warmupLabel = TextView(this)
+        warmupSeek = SeekBar(this).apply {
+            max = 5
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
+                    warmupLabel.text = "Pauză după conectare: $value s"
+                    if (fromUser) hid.setWarmup(value)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+        }
+        menu.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(warmupLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(warmupSeek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        // pornire lină: primele pachete după o pauză pleacă mai rar (se poate opri, pe dispozitiv)
+        smoothCheck = CheckBox(this).apply {
+            text = "Pornire lină (cursorul pornește mai încet după o pauză)"
+            setOnCheckedChangeListener { _, checked -> if (!syncing) hid.setSmoothStart(checked) }
+        }
+        menu.addView(smoothCheck)
+        menu.addView(TextView(this).apply {
+            text = "Intervalul, pauza și pornirea lină se țin minte pentru dispozitivul conectat acum."
+            textSize = 12f
+        })
+        syncIntervalSeek()
 
         volumeKeysToHost = prefs.getBoolean("volum_fizic", true)
         menu.addView(CheckBox(this).apply {
@@ -261,10 +300,10 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
 
         root.addView(row(
-            btn("⏮") { hid.media(HidManager.MEDIA_PREV) },
-            repeatBtn("←") { hid.key(KeyMap.LEFT) },
+            btn("Esc") { hid.key(KeyMap.ESC) },
+            // săgeata stângă e săgeata dreaptă oglindită, ca să aibă exact aceeași mărime
+            repeatBtn("→") { hid.key(KeyMap.LEFT) }.apply { scaleX = -1f },
             repeatBtn("→") { hid.key(KeyMap.RIGHT) },
-            btn("⏭") { hid.media(HidManager.MEDIA_NEXT) },
             btn("Mut") { hid.media(HidManager.MEDIA_MUTE) },
             btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }
         ))
