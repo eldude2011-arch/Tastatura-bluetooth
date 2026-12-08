@@ -12,6 +12,9 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -191,17 +194,6 @@ class MainActivity : Activity() {
                         .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
                 )
             }
-        ))
-
-        menu.addView(row(
-            btn("⏮") { hid.media(HidManager.MEDIA_PREV) },
-            btn("⏭") { hid.media(HidManager.MEDIA_NEXT) },
-            repeatBtn("←") { hid.key(KeyMap.LEFT) },
-            repeatBtn("↑") { hid.key(KeyMap.UP) },
-            repeatBtn("↓") { hid.key(KeyMap.DOWN) },
-            repeatBtn("→") { hid.key(KeyMap.RIGHT) },
-            repeatBtn("⌫") { backspace() },
-            btn("⏎") { enter() }
         ))
 
         val touchpad = TouchpadView(this, hid)
@@ -421,9 +413,40 @@ class MainActivity : Activity() {
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    /**
+     * Rând de butoane egale. Fără aliniere după textul butoanelor (altfel un buton cu text
+     * pe două rânduri, ca „Deconectează”, coboară față de celelalte) și toate cu aceeași înălțime.
+     */
     private fun row(vararg views: View) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
-        views.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
+        isBaselineAligned = false
+        val m = dp(2)
+        views.forEach {
+            addView(it, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { setMargins(m, m, m, m) })
+        }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /**
+     * Aspectul comun al butoanelor: colțuri ușor rotunjite, contur subțire gri deschis
+     * și un ușor relief (mai luminos sus, mai închis jos); apăsat, relieful se inversează.
+     */
+    private fun styleButton(b: Button) {
+        fun shape(top: Long, bottom: Long, stroke: Long) = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top.toInt(), bottom.toInt())
+        ).apply {
+            cornerRadius = dp(8).toFloat()
+            setStroke(maxOf(1, dp(1)), stroke.toInt())
+        }
+        b.background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), shape(0xFF262626, 0xFF3A3A3A, 0xFFA0A0A0))
+            addState(intArrayOf(), shape(0xFF545454, 0xFF333333, 0xFF808080))
+        }
+        b.setTextColor(0xFFFFFFFF.toInt())
+        b.minHeight = dp(44)
+        b.minimumHeight = dp(44)
+        b.gravity = Gravity.CENTER
     }
 
     /** Buton de mouse care rămâne apăsat cât ții degetul pe el (pentru drag and drop). */
@@ -434,6 +457,7 @@ class MainActivity : Activity() {
     private fun repeatBtn(label: String, action: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
+        styleButton(this)
         setPadding(0, 0, 0, 0)
         val repeater = object : Runnable {
             override fun run() {
@@ -456,6 +480,7 @@ class MainActivity : Activity() {
     private fun holdBtn(label: String, button: Int) = Button(this).apply {
         text = label
         isAllCaps = false
+        styleButton(this)
         setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> hid.setButton(button, true)
@@ -468,7 +493,8 @@ class MainActivity : Activity() {
     private fun btn(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
-        setPadding(0, 0, 0, 0)
+        styleButton(this)
+        setPadding(dp(6), 0, dp(6), 0)
         setOnClickListener { onClick() }
     }
 }
