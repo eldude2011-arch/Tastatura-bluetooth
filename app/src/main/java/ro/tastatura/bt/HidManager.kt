@@ -181,7 +181,7 @@ class HidManager private constructor(private val context: Context) {
                 val h = proxy as BluetoothHidDevice
                 hid = h
                 val sdp = BluetoothHidDeviceAppSdpSettings(
-                    "Tastatura BT", "Keyboard and touchpad", "Android",
+                    "BT Touchpad", "Keyboard and touchpad", "Android",
                     BluetoothHidDevice.SUBCLASS1_COMBO, REPORT_MAP
                 )
                 // Fără setări QoS: limitau debitul și pe unele laptopuri touchpad-ul se bloca.

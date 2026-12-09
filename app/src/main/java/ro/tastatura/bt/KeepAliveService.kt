@@ -40,7 +40,7 @@ class KeepAliveService : Service() {
         )
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("Tastatura BT is active")
+            .setContentTitle("BT Touchpad is active")
             .setContentText("The phone stays a Bluetooth keyboard in the background")
             .setContentIntent(open)
             .setOngoing(true)

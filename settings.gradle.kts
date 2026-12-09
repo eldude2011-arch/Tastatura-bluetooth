@@ -4,5 +4,5 @@ pluginManagement {
 dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
-rootProject.name = "TastaturaBT"
+rootProject.name = "BTTouchpad"
 include(":app")
