@@ -154,6 +154,8 @@ class HidManager private constructor(private val context: Context) {
                         "smooth start: " + if (smoothStart) "on" else "off")
                     prefs.edit().putString("ultimul_dispozitiv", device.address).apply()
                     onStatus("Connected to ${device.name ?: device.address}")
+                    // s-a conectat cineva: nu mai e nevoie de pop-up-ul Swift Pair
+                    if (SwiftPair.isActive) { SwiftPair.stop(); log("Swift Pair: stopped (connected)") }
                     if (warmupSec > 0) startWarmup(device)
                 }
                 BluetoothProfile.STATE_CONNECTING -> onStatus("Connecting…")

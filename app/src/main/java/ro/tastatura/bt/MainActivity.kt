@@ -188,11 +188,9 @@ class MainActivity : Activity() {
                 KeepAliveService.stop(this)
             },
             btn("↻ List") { refreshDevices() },
-            btn("Make visible") {
-                startActivity(
-                    Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
-                        .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
-                )
+            btn("Make visible") { makeVisible() }.apply {
+                // apăsare lungă: schimbi adresa Bluetooth folosită pentru Swift Pair
+                setOnLongClickListener { askPhoneMac { makeVisible() }; true }
             }
         ))
 
@@ -391,6 +389,71 @@ class MainActivity : Activity() {
         ignoreChanges = false
     }
 
+    /**
+     * Face telefonul vizibil 120 s și pornește Swift Pair, ca laptopurile cu Windows
+     * din apropiere să arate pop-up-ul de conectare.
+     */
+    private fun makeVisible() {
+        if (SwiftPair.savedMac(this) == null) {
+            askPhoneMac { makeVisible() }
+            return
+        }
+        startActivity(
+            Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, VISIBLE_SECONDS)
+        )
+        SwiftPair.start(this, VISIBLE_SECONDS)
+    }
+
+    /** Cere o singură dată adresa Bluetooth a telefonului (Android n-o dă aplicațiilor). */
+    private fun askPhoneMac(then: () -> Unit) {
+        val field = EditText(this).apply {
+            hint = "AA:BB:CC:DD:EE:FF"
+            setText(SwiftPair.savedMac(this@MainActivity) ?: "")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val info = TextView(this).apply {
+            text = "To show a \"Connect\" pop-up on nearby Windows laptops (Swift Pair), " +
+                "the app needs this phone's Bluetooth address.\n\n" +
+                "Find it in Settings → About phone → Status information → Bluetooth address.\n\n" +
+                "You only enter it once. Long-press \"Make visible\" to change it."
+            setPadding(0, 0, 0, 24)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 0)
+            addView(info)
+            addView(field)
+        }
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Phone Bluetooth address")
+            .setView(box)
+            .setPositiveButton("Save", null)
+            .setNeutralButton("Skip") { _, _ ->
+                // doar vizibil, fără Swift Pair
+                startActivity(
+                    Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                        .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, VISIBLE_SECONDS)
+                )
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val mac = SwiftPair.normalizeMac(field.text.toString())
+                if (mac == null) {
+                    field.error = "Invalid address (format AA:BB:CC:DD:EE:FF)"
+                } else {
+                    SwiftPair.saveMac(this, mac)
+                    dialog.dismiss()
+                    then()
+                }
+            }
+        }
+        dialog.show()
+    }
+
     /** Arată jurnalul de conexiune, cu buton de copiere (ca să mi-l poți trimite). */
     private fun showLog() {
         val text = hid.logText.ifEmpty { "(log is empty)" }
@@ -496,5 +559,10 @@ class MainActivity : Activity() {
         styleButton(this)
         setPadding(dp(6), 0, dp(6), 0)
         setOnClickListener { onClick() }
+    }
+
+    companion object {
+        /** Cât timp e telefonul vizibil și trimite semnalul Swift Pair. */
+        const val VISIBLE_SECONDS = 120
     }
 }
