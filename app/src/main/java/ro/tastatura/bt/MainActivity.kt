@@ -86,6 +86,12 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(rc: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(rc, perms, results)
+        if (rc == RC_IMAGES) {
+            // fără acces la poze alegi captura din galerie
+            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) openSettingsForScreenshot()
+            else pickScreenshot()
+            return
+        }
         // notificările sunt opționale; contează doar permisiunile Bluetooth
         val btOk = Build.VERSION.SDK_INT < 31 || listOf(
             Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE
@@ -188,10 +194,7 @@ class MainActivity : Activity() {
                 KeepAliveService.stop(this)
             },
             btn("↻ List") { refreshDevices() },
-            btn("Make visible") { makeVisible() }.apply {
-                // apăsare lungă: schimbi adresa Bluetooth folosită pentru Swift Pair
-                setOnLongClickListener { askPhoneMac { makeVisible() }; true }
-            }
+            btn("Make visible") { makeVisible() }
         ))
 
         val touchpad = TouchpadView(this, hid)
@@ -279,7 +282,13 @@ class MainActivity : Activity() {
                 prefs.edit().putBoolean("volum_fizic", checked).apply()
             }
         })
-        menu.addView(btn("Connection log") { showLog() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        menu.addView(row(
+            btn("Connection log") { showLog() },
+            btn("Swift Pair (beta)") { startSwiftPair() }.apply {
+                // apăsare lungă: schimbi adresa Bluetooth a telefonului
+                setOnLongClickListener { askPhoneMac { startSwiftPair() }; true }
+            }
+        ), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // ---- mereu vizibile: caseta de scris, butoanele media, touchpad-ul și click-urile ----
         root.addView(LinearLayout(this).apply {
@@ -389,48 +398,171 @@ class MainActivity : Activity() {
         ignoreChanges = false
     }
 
-    /**
-     * Face telefonul vizibil 120 s și pornește Swift Pair, ca laptopurile cu Windows
-     * din apropiere să arate pop-up-ul de conectare.
-     */
+    /** Face telefonul vizibil 120 s (modul obișnuit, fără Swift Pair). */
     private fun makeVisible() {
+        startActivity(
+            Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, VISIBLE_SECONDS)
+        )
+    }
+
+    /**
+     * Swift Pair (beta): face telefonul vizibil și trimite semnalul la care laptopurile
+     * cu Windows din apropiere arată pop-up-ul „New BT Touchpad found”.
+     */
+    private fun startSwiftPair() {
         if (SwiftPair.savedMac(this) == null) {
             val auto = SwiftPair.detectMac(this)
             if (auto != null) {
                 SwiftPair.saveMac(this, auto)
                 hid.log("Swift Pair: phone address detected automatically ($auto)")
             } else {
-                askPhoneMac { makeVisible() }
+                askPhoneMac { startSwiftPair() }
                 return
             }
         }
-        startActivity(
-            Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
-                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, VISIBLE_SECONDS)
-        )
+        makeVisible()
         SwiftPair.start(this, VISIBLE_SECONDS)
     }
 
-    // Dialogul de adresă e deschis și așteptăm să revii din Setări cu adresa copiată.
+    // ---------- adresa Bluetooth a telefonului (Android n-o dă aplicațiilor) ----------
     private var macDialog: android.app.AlertDialog? = null
     private var macField: EditText? = null
     private var macThen: (() -> Unit)? = null
+    /** Când am trimis utilizatorul să facă o captură (secunde, ca în MediaStore); 0 = nu așteptăm. */
+    private var screenshotWaitSince = 0L
 
-    /** Dacă în clipboard e o adresă Bluetooth, o completează și o salvează singură. */
-    private fun tryMacFromClipboard() {
-        val cm = getSystemService(android.content.ClipboardManager::class.java)
-        val text = try { cm.primaryClip?.getItemAt(0)?.coerceToText(this) } catch (_: Exception) { null }
-        val mac = SwiftPair.findMacIn(text) ?: return
+    private val imagePermission: String
+        get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
+                else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    /** Adresa a fost găsită: o completează, o salvează și continuă. */
+    private fun macFound(mac: String, source: String) {
         macField?.setText(mac)
         SwiftPair.saveMac(this, mac)
-        hid.log("Swift Pair: phone address taken from clipboard ($mac)")
+        hid.log("Swift Pair: phone address taken from $source ($mac)")
         android.widget.Toast.makeText(this, "Bluetooth address saved: $mac", android.widget.Toast.LENGTH_SHORT).show()
         val then = macThen
         macDialog?.dismiss()
         then?.invoke()
     }
 
-    /** Cere o singură dată adresa Bluetooth a telefonului (Android n-o dă aplicațiilor). */
+    /** Dacă în clipboard e o adresă Bluetooth, o folosește. */
+    private fun tryMacFromClipboard() {
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        val text = try { cm.primaryClip?.getItemAt(0)?.coerceToText(this) } catch (_: Exception) { null }
+        SwiftPair.findMacIn(text)?.let { macFound(it, "clipboard") }
+    }
+
+    /** „Find automatically”: cere accesul la poze (o dată), apoi deschide Despre telefon. */
+    private fun findAutomatically() {
+        if (checkSelfPermission(imagePermission) == PackageManager.PERMISSION_GRANTED) {
+            openSettingsForScreenshot()
+        } else {
+            requestPermissions(arrayOf(imagePermission), RC_IMAGES)
+        }
+    }
+
+    private fun openSettingsForScreenshot() {
+        screenshotWaitSince = System.currentTimeMillis() / 1000 - 2
+        android.widget.Toast.makeText(
+            this, "Open Status information, take a screenshot, then press Back",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS))
+        } catch (_: Exception) {
+            startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+        }
+    }
+
+    /** Alegi manual captura din galerie (dacă n-ai dat acces la poze sau n-a găsit-o). */
+    private fun pickScreenshot() {
+        screenshotWaitSince = 0
+        try {
+            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), RC_PICK)
+        } catch (e: Exception) {
+            hid.log("Cannot open gallery: ${e.message}")
+        }
+    }
+
+    @Deprecated("Activity API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == RC_PICK && resultCode == RESULT_OK) {
+            data?.data?.let { readMacFromImage(it, fromPicker = true) }
+        }
+    }
+
+    /** La revenirea din Setări: caută cea mai nouă captură de ecran făcută între timp. */
+    private fun checkNewestScreenshot(retry: Boolean = true) {
+        val since = screenshotWaitSince
+        if (since == 0L) return
+        var uri: android.net.Uri? = null
+        try {
+            val col = android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            contentResolver.query(
+                col,
+                arrayOf(android.provider.MediaStore.Images.Media._ID),
+                "${android.provider.MediaStore.Images.Media.DATE_ADDED} >= ?",
+                arrayOf(since.toString()),
+                "${android.provider.MediaStore.Images.Media.DATE_ADDED} DESC"
+            )?.use { c ->
+                if (c.moveToFirst()) uri = android.content.ContentUris.withAppendedId(col, c.getLong(0))
+            }
+        } catch (e: Exception) {
+            hid.log("Cannot read screenshots: ${e.message}")
+        }
+        val found = uri
+        if (found != null) {
+            screenshotWaitSince = 0
+            readMacFromImage(found, fromPicker = false)
+        } else if (retry) {
+            // galeria are nevoie uneori de o secundă ca să vadă captura nouă
+            macField?.postDelayed({ checkNewestScreenshot(retry = false) }, 1500)
+        } else {
+            android.widget.Toast.makeText(
+                this, "No new screenshot found. Try again, or tap \"Pick screenshot\".",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    /** Recunoaște textul din imagine (pe telefon, fără internet) și caută adresa Bluetooth. */
+    private fun readMacFromImage(uri: android.net.Uri, fromPicker: Boolean) {
+        val image = try {
+            com.google.mlkit.vision.common.InputImage.fromFilePath(this, uri)
+        } catch (e: Exception) {
+            hid.log("Cannot open image: ${e.message}")
+            return
+        }
+        val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+            com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
+        )
+        recognizer.process(image)
+            .addOnSuccessListener { result ->
+                // rândurile în ordinea de pe ecran, de sus în jos
+                val lines = result.textBlocks.flatMap { it.lines }
+                    .sortedBy { it.boundingBox?.top ?: 0 }
+                    .map { it.text }
+                val mac = SwiftPair.findMacInScreenshotLines(lines)
+                if (mac != null) {
+                    macFound(mac, if (fromPicker) "picked image" else "screenshot")
+                } else {
+                    hid.log("Swift Pair: no Bluetooth address found in the image")
+                    android.widget.Toast.makeText(
+                        this,
+                        "No Bluetooth address found in the image. Make sure the screenshot shows " +
+                            "\"Bluetooth address\" on the Status information screen.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .addOnFailureListener { e -> hid.log("Text recognition failed: ${e.message}") }
+            .addOnCompleteListener { recognizer.close() }
+    }
+
+    /** Cere o singură dată adresa Bluetooth a telefonului. */
     private fun askPhoneMac(then: () -> Unit) {
         val field = EditText(this).apply {
             hint = "AA:BB:CC:DD:EE:FF"
@@ -439,53 +571,51 @@ class MainActivity : Activity() {
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         val info = TextView(this).apply {
-            text = "To show a \"Connect\" pop-up on nearby Windows laptops (Swift Pair), " +
-                "the app needs this phone's Bluetooth address.\n\n" +
-                "Tap \"Open settings\", go to Status information, long-press the Bluetooth address " +
-                "and copy it, then come back: the app fills it in by itself.\n\n" +
-                "You only do this once. Long-press \"Make visible\" to change it."
+            text = "Swift Pair shows a \"Connect\" pop-up on nearby Windows laptops. " +
+                "It needs this phone's Bluetooth address.\n\n" +
+                "Tap \"Find automatically\", open Status information, take a screenshot " +
+                "and press Back: the app reads the address by itself.\n\n" +
+                "You only do this once. Long-press \"Swift Pair (beta)\" to change it."
             setPadding(0, 0, 0, 24)
+        }
+        fun dialogBtn(label: String, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
+            styleButton(this)
+            setOnClickListener { onClick() }
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 0)
             addView(info)
+            addView(dialogBtn("Find automatically") { findAutomatically() },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(dialogBtn("Pick screenshot") { pickScreenshot() },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 12 })
+            addView(TextView(this@MainActivity).apply {
+                text = "Or type it:"
+                setPadding(0, 32, 0, 0)
+            })
             addView(field)
-            addView(Button(this@MainActivity).apply {
-                text = "Open settings"
-                isAllCaps = false
-                styleButton(this)
-                setOnClickListener {
-                    try {
-                        startActivity(Intent(android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS))
-                    } catch (_: Exception) {
-                        startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
-                    }
-                }
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 24 })
         }
         val dialog = android.app.AlertDialog.Builder(this)
             .setTitle("Phone Bluetooth address")
             .setView(box)
             .setPositiveButton("Save", null)
-            .setNeutralButton("Skip") { _, _ ->
-                // doar vizibil, fără Swift Pair
-                startActivity(
-                    Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
-                        .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, VISIBLE_SECONDS)
-                )
-            }
             .setNegativeButton("Cancel", null)
             .create()
         macDialog = dialog
         macField = field
-        // clipboard-ul se poate citi doar când fereastra noastră are focus (Android 10+),
-        // așa că verificăm când dialogul primește focus (de ex. la revenirea din Setări)
-        field.viewTreeObserver.addOnWindowFocusChangeListener { focused ->
-            if (focused && macDialog?.isShowing == true) field.post { tryMacFromClipboard() }
-        }
         macThen = then
-        dialog.setOnDismissListener { macDialog = null; macField = null; macThen = null }
+        // la revenirea din Setări sau din galerie, dialogul primește din nou focus
+        field.viewTreeObserver.addOnWindowFocusChangeListener { focused ->
+            if (focused && macDialog?.isShowing == true) field.post {
+                if (screenshotWaitSince > 0) checkNewestScreenshot() else tryMacFromClipboard()
+            }
+        }
+        dialog.setOnDismissListener {
+            macDialog = null; macField = null; macThen = null; screenshotWaitSince = 0
+        }
         dialog.setOnShowListener {
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val mac = SwiftPair.normalizeMac(field.text.toString())
@@ -611,5 +741,7 @@ class MainActivity : Activity() {
     companion object {
         /** Cât timp e telefonul vizibil și trimite semnalul Swift Pair. */
         const val VISIBLE_SECONDS = 120
+        private const val RC_IMAGES = 2
+        private const val RC_PICK = 3
     }
 }

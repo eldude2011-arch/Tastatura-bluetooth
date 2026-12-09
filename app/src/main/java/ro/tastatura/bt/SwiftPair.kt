@@ -49,6 +49,28 @@ object SwiftPair {
         return normalizeMac(m.value)
     }
 
+    private val OCR_MAC = Regex("([0-9A-FO]{2}\\s?[:\\-.]\\s?){5}[0-9A-FO]{2}")
+
+    /**
+     * Caută adresa Bluetooth în textul recunoscut dintr-o captură de ecran.
+     * Pe ecranul „Informații stare” e și adresa Wi-Fi, deci luăm prima adresă de după
+     * rândul care conține „Bluetooth”. Dacă nu găsim eticheta, acceptăm doar o adresă unică.
+     */
+    fun findMacInScreenshotLines(lines: List<String>): String? {
+        fun macIn(line: String): String? {
+            val m = OCR_MAC.find(line.uppercase()) ?: return null
+            val cleaned = m.value.replace('O', '0').replace(Regex("\\s"), "")
+                .replace('-', ':').replace('.', ':')
+            return normalizeMac(cleaned)
+        }
+        val label = lines.indexOfFirst { it.contains("bluetooth", ignoreCase = true) }
+        if (label >= 0) {
+            for (i in label until minOf(lines.size, label + 4)) macIn(lines[i])?.let { return it }
+        }
+        val all = lines.mapNotNull { macIn(it) }.distinct()
+        return all.singleOrNull()
+    }
+
     /**
      * Încearcă să citească singură adresa telefonului. Pe Android 6+ sistemul o ascunde de obicei,
      * deci de cele mai multe ori întoarce null; pe unele telefoane mai vechi merge.
@@ -124,7 +146,7 @@ object SwiftPair {
 
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY) // ~100 ms, recomandat
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .setConnectable(false)
             .setTimeout(0)
             .build()
