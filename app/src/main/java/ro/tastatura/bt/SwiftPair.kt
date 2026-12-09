@@ -42,6 +42,41 @@ object SwiftPair {
         return withColons
     }
 
+    /** Caută o adresă Bluetooth oriunde într-un text (de ex. ce ai copiat din Setări). */
+    fun findMacIn(text: CharSequence?): String? {
+        if (text == null) return null
+        val m = Regex("([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}").find(text) ?: return null
+        return normalizeMac(m.value)
+    }
+
+    /**
+     * Încearcă să citească singură adresa telefonului. Pe Android 6+ sistemul o ascunde de obicei,
+     * deci de cele mai multe ori întoarce null; pe unele telefoane mai vechi merge.
+     */
+    @SuppressLint("HardwareIds")
+    fun detectMac(context: Context): String? {
+        val tries = mutableListOf<() -> String?>()
+        tries += {
+            (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter?.address
+        }
+        tries += {
+            android.provider.Settings.Secure.getString(context.contentResolver, "bluetooth_address")
+        }
+        tries += {
+            // metoda veche prin reflecție (blocată pe Android-urile noi, dar nu strică să încercăm)
+            val a = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+            val f = a.javaClass.getDeclaredField("mService").apply { isAccessible = true }
+            val svc = f.get(a)
+            svc?.javaClass?.getMethod("getAddress")?.invoke(svc) as? String
+        }
+        for (t in tries) {
+            val found = try { t() } catch (_: Throwable) { null }
+            val mac = found?.let { normalizeMac(it) }
+            if (mac != null) return mac
+        }
+        return null
+    }
+
     fun saveMac(context: Context, mac: String) {
         context.getSharedPreferences("setari", Context.MODE_PRIVATE)
             .edit().putString(PREF_MAC, mac).apply()

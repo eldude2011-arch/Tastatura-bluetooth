@@ -395,14 +395,39 @@ class MainActivity : Activity() {
      */
     private fun makeVisible() {
         if (SwiftPair.savedMac(this) == null) {
-            askPhoneMac { makeVisible() }
-            return
+            val auto = SwiftPair.detectMac(this)
+            if (auto != null) {
+                SwiftPair.saveMac(this, auto)
+                hid.log("Swift Pair: phone address detected automatically ($auto)")
+            } else {
+                askPhoneMac { makeVisible() }
+                return
+            }
         }
         startActivity(
             Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
                 .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, VISIBLE_SECONDS)
         )
         SwiftPair.start(this, VISIBLE_SECONDS)
+    }
+
+    // Dialogul de adresă e deschis și așteptăm să revii din Setări cu adresa copiată.
+    private var macDialog: android.app.AlertDialog? = null
+    private var macField: EditText? = null
+    private var macThen: (() -> Unit)? = null
+
+    /** Dacă în clipboard e o adresă Bluetooth, o completează și o salvează singură. */
+    private fun tryMacFromClipboard() {
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        val text = try { cm.primaryClip?.getItemAt(0)?.coerceToText(this) } catch (_: Exception) { null }
+        val mac = SwiftPair.findMacIn(text) ?: return
+        macField?.setText(mac)
+        SwiftPair.saveMac(this, mac)
+        hid.log("Swift Pair: phone address taken from clipboard ($mac)")
+        android.widget.Toast.makeText(this, "Bluetooth address saved: $mac", android.widget.Toast.LENGTH_SHORT).show()
+        val then = macThen
+        macDialog?.dismiss()
+        then?.invoke()
     }
 
     /** Cere o singură dată adresa Bluetooth a telefonului (Android n-o dă aplicațiilor). */
@@ -416,8 +441,9 @@ class MainActivity : Activity() {
         val info = TextView(this).apply {
             text = "To show a \"Connect\" pop-up on nearby Windows laptops (Swift Pair), " +
                 "the app needs this phone's Bluetooth address.\n\n" +
-                "Find it in Settings → About phone → Status information → Bluetooth address.\n\n" +
-                "You only enter it once. Long-press \"Make visible\" to change it."
+                "Tap \"Open settings\", go to Status information, long-press the Bluetooth address " +
+                "and copy it, then come back: the app fills it in by itself.\n\n" +
+                "You only do this once. Long-press \"Make visible\" to change it."
             setPadding(0, 0, 0, 24)
         }
         val box = LinearLayout(this).apply {
@@ -425,6 +451,18 @@ class MainActivity : Activity() {
             setPadding(48, 24, 48, 0)
             addView(info)
             addView(field)
+            addView(Button(this@MainActivity).apply {
+                text = "Open settings"
+                isAllCaps = false
+                styleButton(this)
+                setOnClickListener {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS))
+                    } catch (_: Exception) {
+                        startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+                    }
+                }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 24 })
         }
         val dialog = android.app.AlertDialog.Builder(this)
             .setTitle("Phone Bluetooth address")
@@ -439,6 +477,15 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .create()
+        macDialog = dialog
+        macField = field
+        // clipboard-ul se poate citi doar când fereastra noastră are focus (Android 10+),
+        // așa că verificăm când dialogul primește focus (de ex. la revenirea din Setări)
+        field.viewTreeObserver.addOnWindowFocusChangeListener { focused ->
+            if (focused && macDialog?.isShowing == true) field.post { tryMacFromClipboard() }
+        }
+        macThen = then
+        dialog.setOnDismissListener { macDialog = null; macField = null; macThen = null }
         dialog.setOnShowListener {
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val mac = SwiftPair.normalizeMac(field.text.toString())
