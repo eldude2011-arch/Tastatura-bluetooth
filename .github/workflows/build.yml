@@ -19,5 +19,5 @@ jobs:
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: BTTouchpad-v1.22-apk
+          name: BTTouchpad-v1.23-apk
           path: app/build/outputs/apk/debug/*.apk

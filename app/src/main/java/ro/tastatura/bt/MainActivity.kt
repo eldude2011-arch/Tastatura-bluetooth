@@ -66,6 +66,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hid = HidManager.get(this)
+        // pe ecranul blocat: aplicația apare peste lock screen dacă opțiunea e pornită
+        setShowWhenLocked(getSharedPreferences("setari", MODE_PRIVATE).getBoolean("lock_screen", true))
         setContentView(buildUi())
         status.text = hid.lastStatus
         hid.listener = { msg -> runOnUiThread { status.text = msg; syncIntervalSeek() } }
@@ -280,6 +282,14 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, checked ->
                 volumeKeysToHost = checked
                 prefs.edit().putBoolean("volum_fizic", checked).apply()
+            }
+        })
+        menu.addView(CheckBox(this).apply {
+            text = "Work on lock screen (no unlock needed)"
+            isChecked = prefs.getBoolean("lock_screen", true)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("lock_screen", checked).apply()
+                setShowWhenLocked(checked)
             }
         })
         menu.addView(row(

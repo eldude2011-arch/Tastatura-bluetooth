@@ -41,9 +41,11 @@ class KeepAliveService : Service() {
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("BT Touchpad is active")
-            .setContentText("The phone stays a Bluetooth keyboard in the background")
+            .setContentText("Tap to open the touchpad (works on lock screen too)")
             .setContentIntent(open)
             .setOngoing(true)
+            // vizibilă și pe ecranul blocat, ca să deschizi touchpad-ul fără deblocare
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
