@@ -53,7 +53,7 @@ class MainActivity : Activity() {
         intervalSeek.progress = (ms - 8).coerceIn(0, 52)
         intervalLabel.text = "Interval: $ms ms"
         warmupSeek.progress = hid.warmupSec.coerceIn(0, 5)
-        warmupLabel.text = "Pauză după conectare: ${hid.warmupSec} s"
+        warmupLabel.text = "Post-connect delay: ${hid.warmupSec} s"
         smoothCheck.isChecked = hid.smoothStart
         syncing = false
     }
@@ -93,7 +93,7 @@ class MainActivity : Activity() {
         if (btOk) {
             startHid()
         } else {
-            status.text = "Fără permisiunea Bluetooth aplicația nu poate funcționa."
+            status.text = "The app cannot work without Bluetooth permission."
         }
     }
 
@@ -135,7 +135,7 @@ class MainActivity : Activity() {
     private fun refreshDevices() {
         devices = hid.bondedDevices()
         val names = devices.map { it.name ?: it.address }
-            .ifEmpty { listOf("(niciun dispozitiv asociat)") }
+            .ifEmpty { listOf("(no paired devices)") }
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
         // selectăm automat ultimul dispozitiv folosit
         val last = devices.indexOfFirst { it.address == hid.lastAddress }
@@ -159,12 +159,12 @@ class MainActivity : Activity() {
         }
 
         // rândul de sus, mereu vizibil: starea conexiunii + butonul de meniu
-        status = TextView(this).apply { text = "Pornire…"; textSize = 14f; maxLines = 2 }
-        val menuBtn = btn("☰ Meniu") {}
+        status = TextView(this).apply { text = "Starting…"; textSize = 14f; maxLines = 2 }
+        val menuBtn = btn("☰ Menu") {}
         menuBtn.setOnClickListener {
             val open = menu.visibility != View.VISIBLE
             menu.visibility = if (open) View.VISIBLE else View.GONE
-            menuBtn.text = if (open) "✕ Închide" else "☰ Meniu"
+            menuBtn.text = if (open) "✕ Close" else "☰ Menu"
         }
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -177,18 +177,18 @@ class MainActivity : Activity() {
         spinner = Spinner(this)
         menu.addView(spinner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         menu.addView(row(
-            btn("Conectează") {
+            btn("Connect") {
                 devices.getOrNull(spinner.selectedItemPosition)?.let {
                     KeepAliveService.start(this)
                     hid.connect(it)
                 }
             },
-            btn("Deconectează") {
+            btn("Disconnect") {
                 hid.disconnect()
                 KeepAliveService.stop(this)
             },
-            btn("↻ Listă") { refreshDevices() },
-            btn("Fă vizibil") {
+            btn("↻ List") { refreshDevices() },
+            btn("Make visible") {
                 startActivity(
                     Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
                         .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
@@ -201,14 +201,14 @@ class MainActivity : Activity() {
         // bara 0..25  =>  sensibilitate 0.5 … 3.0
         val savedStep = prefs.getInt("sensibilitate", 5)
         touchpad.sensitivity = 0.5f + savedStep / 10f
-        val sensLabel = TextView(this).apply { text = "Sensibilitate: %.1f".format(touchpad.sensitivity) }
+        val sensLabel = TextView(this).apply { text = "Sensitivity: %.1f".format(touchpad.sensitivity) }
         val seek = SeekBar(this).apply {
             max = 25
             progress = savedStep
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
                     touchpad.sensitivity = 0.5f + value / 10f
-                    sensLabel.text = "Sensibilitate: %.1f".format(touchpad.sensitivity)
+                    sensLabel.text = "Sensitivity: %.1f".format(touchpad.sensitivity)
                     prefs.edit().putInt("sensibilitate", value).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar) {}
@@ -247,7 +247,7 @@ class MainActivity : Activity() {
             max = 5
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
-                    warmupLabel.text = "Pauză după conectare: $value s"
+                    warmupLabel.text = "Post-connect delay: $value s"
                     if (fromUser) hid.setWarmup(value)
                 }
                 override fun onStartTrackingTouch(sb: SeekBar) {}
@@ -262,41 +262,41 @@ class MainActivity : Activity() {
 
         // pornire lină: primele pachete după o pauză pleacă mai rar (se poate opri, pe dispozitiv)
         smoothCheck = CheckBox(this).apply {
-            text = "Pornire lină (cursorul pornește mai încet după o pauză)"
+            text = "Smooth start (cursor starts slower after a pause)"
             setOnCheckedChangeListener { _, checked -> if (!syncing) hid.setSmoothStart(checked) }
         }
         menu.addView(smoothCheck)
         menu.addView(TextView(this).apply {
-            text = "Intervalul, pauza și pornirea lină se țin minte pentru dispozitivul conectat acum."
+            text = "Interval, delay and smooth start are saved for the currently connected device."
             textSize = 12f
         })
         syncIntervalSeek()
 
         volumeKeysToHost = prefs.getBoolean("volum_fizic", true)
         menu.addView(CheckBox(this).apply {
-            text = "Butoanele de volum ale telefonului controlează dispozitivul"
+            text = "Phone volume buttons control the device"
             isChecked = volumeKeysToHost
             setOnCheckedChangeListener { _, checked ->
                 volumeKeysToHost = checked
                 prefs.edit().putBoolean("volum_fizic", checked).apply()
             }
         })
-        menu.addView(btn("Jurnal conexiune") { showLog() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        menu.addView(btn("Connection log") { showLog() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // ---- mereu vizibile: caseta de scris, butoanele media, touchpad-ul și click-urile ----
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(buildInput(), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(btn("⏎ Enter") { enter() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(btn("Golește") { clearBox() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(btn("Clear") { clearBox() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
 
         root.addView(row(
             btn("Esc") { hid.key(KeyMap.ESC) },
+            btn("Mute") { hid.media(HidManager.MEDIA_MUTE) },
             // săgeata stângă e săgeata dreaptă oglindită, ca să aibă exact aceeași mărime
             repeatBtn("→") { hid.key(KeyMap.LEFT) }.apply { scaleX = -1f },
             repeatBtn("→") { hid.key(KeyMap.RIGHT) },
-            btn("Mut") { hid.media(HidManager.MEDIA_MUTE) },
             btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }
         ))
 
@@ -306,8 +306,8 @@ class MainActivity : Activity() {
         )
 
         root.addView(row(
-            holdBtn("Click stânga", 1),
-            holdBtn("Click dreapta", 2)
+            holdBtn("Left click", 1),
+            holdBtn("Right click", 2)
         ))
         return root
     }
@@ -322,7 +322,7 @@ class MainActivity : Activity() {
 
     private fun buildInput(): EditText = EditText(this).apply {
         input = this
-        hint = "Atinge aici și scrie"
+        hint = "Tap here and type"
         // fără autocorectare, ca fiecare literă să plece imediat; mai multe rânduri, Enter = rând nou
         inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
@@ -393,7 +393,7 @@ class MainActivity : Activity() {
 
     /** Arată jurnalul de conexiune, cu buton de copiere (ca să mi-l poți trimite). */
     private fun showLog() {
-        val text = hid.logText.ifEmpty { "(jurnalul e gol)" }
+        val text = hid.logText.ifEmpty { "(log is empty)" }
         val tv = TextView(this).apply {
             this.text = text
             setTextIsSelectable(true)
@@ -402,13 +402,13 @@ class MainActivity : Activity() {
         }
         val scroll = android.widget.ScrollView(this).apply { addView(tv) }
         android.app.AlertDialog.Builder(this)
-            .setTitle("Jurnal conexiune")
+            .setTitle("Connection log")
             .setView(scroll)
-            .setPositiveButton("Copiază") { _, _ ->
+            .setPositiveButton("Copy") { _, _ ->
                 val cm = getSystemService(android.content.ClipboardManager::class.java)
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("jurnal", text))
             }
-            .setNegativeButton("Închide", null)
+            .setNegativeButton("Close", null)
             .show()
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }

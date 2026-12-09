@@ -29,7 +29,7 @@ class KeepAliveService : Service() {
         }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Conexiune Bluetooth", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL, "Bluetooth connection", NotificationManager.IMPORTANCE_LOW)
         )
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
@@ -40,14 +40,14 @@ class KeepAliveService : Service() {
         )
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("Tastatura BT e activă")
-            .setContentText("Telefonul rămâne tastatură Bluetooth și în fundal")
+            .setContentTitle("Tastatura BT is active")
+            .setContentText("The phone stays a Bluetooth keyboard in the background")
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
-                    "Deconectează", stop
+                    "Disconnect", stop
                 ).build()
             )
             .build()
@@ -58,7 +58,7 @@ class KeepAliveService : Service() {
                 startForeground(1, notification)
             }
         } catch (e: Exception) {
-            HidManager.get(this).log("Nu pot porni serviciul de fundal: ${e.message}")
+            HidManager.get(this).log("Cannot start background service: ${e.message}")
             stopSelf()
         }
         return START_NOT_STICKY
@@ -72,7 +72,7 @@ class KeepAliveService : Service() {
             try {
                 context.startForegroundService(Intent(context, KeepAliveService::class.java))
             } catch (e: Exception) {
-                HidManager.get(context).log("Serviciul de fundal nu a pornit: ${e.message}")
+                HidManager.get(context).log("Background service did not start: ${e.message}")
             }
         }
 

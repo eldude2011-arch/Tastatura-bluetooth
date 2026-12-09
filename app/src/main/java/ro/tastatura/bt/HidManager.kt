@@ -28,7 +28,7 @@ class HidManager private constructor(private val context: Context) {
     var listener: ((String) -> Unit)? = null
 
     @Volatile
-    var lastStatus: String = "Pornire…"
+    var lastStatus: String = "Starting…"
         private set
 
     private fun onStatus(msg: String) {
@@ -76,7 +76,7 @@ class HidManager private constructor(private val context: Context) {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
             this@HidManager.registered = registered
             if (registered) {
-                if (host == null) onStatus("Pregătit. Alege dispozitivul și apasă Conectează.")
+                if (host == null) onStatus("Ready. Pick a device and tap Connect.")
                 val chosen = pendingConnect
                 pendingConnect = null
                 if (chosen != null) {
@@ -86,17 +86,17 @@ class HidManager private constructor(private val context: Context) {
                     // ca să nu pornim două conexiuni în același timp (de aici veneau întreruperile).
                     val last = bondedDevices().firstOrNull { it.address == lastAddress }
                     if (last != null) {
-                        onStatus("Aștept reconectarea la ${last.name ?: last.address}…")
+                        onStatus("Waiting to reconnect to ${last.name ?: last.address}…")
                         main.postDelayed({
                             if (host == null && this@HidManager.registered) {
-                                onStatus("Mă conectez automat la ${last.name ?: last.address}…")
+                                onStatus("Auto-connecting to ${last.name ?: last.address}…")
                                 hid?.connect(last)
                             }
                         }, 2500)
                     }
                 }
             } else {
-                onStatus("Profil HID neînregistrat")
+                onStatus("HID profile not registered")
             }
         }
 
@@ -111,40 +111,40 @@ class HidManager private constructor(private val context: Context) {
                     motionIntervalMs = prefs.getInt("interval_${device.address}", DEFAULT_INTERVAL)
                     warmupSec = prefs.getInt("pauza_${device.address}", 0)
                     smoothStart = prefs.getBoolean("pornire_lina_${device.address}", true)
-                    log("Interval pachete mouse: $motionIntervalMs ms; pauză după conectare: $warmupSec s; " +
-                        "pornire lină: " + if (smoothStart) "da" else "nu")
+                    log("Mouse packet interval: $motionIntervalMs ms; post-connect delay: $warmupSec s; " +
+                        "smooth start: " + if (smoothStart) "on" else "off")
                     prefs.edit().putString("ultimul_dispozitiv", device.address).apply()
-                    onStatus("Conectat la ${device.name ?: device.address}")
+                    onStatus("Connected to ${device.name ?: device.address}")
                     if (warmupSec > 0) startWarmup(device)
                 }
-                BluetoothProfile.STATE_CONNECTING -> onStatus("Se conectează…")
+                BluetoothProfile.STATE_CONNECTING -> onStatus("Connecting…")
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     if (host?.address == device.address) host = null
                     var lastedSec = 0.0
                     if (connectedAt > 0) {
                         lastedSec = (System.currentTimeMillis() - connectedAt) / 1000.0
-                        log("Conexiunea a durat %.1f s; pachete refuzate: %d".format(lastedSec, sendFails))
+                        log("Connection lasted %.1f s; rejected packets: %d".format(lastedSec, sendFails))
                         connectedAt = 0
                     }
                     // o conexiune care a ținut mai mult de 20 s resetează numărul de încercări
                     if (lastedSec > 20) reconnectAttempts = 0
                     if (!userDisconnected && reconnectAttempts < MAX_RECONNECTS && registered) {
                         reconnectAttempts++
-                        onStatus("Legătura a căzut, reconectez ($reconnectAttempts/$MAX_RECONNECTS)…")
+                        onStatus("Connection dropped, reconnecting ($reconnectAttempts/$MAX_RECONNECTS)…")
                         // așteptăm puțin: poate laptopul se reconectează singur
                         main.postDelayed({
                             if (host == null && !userDisconnected && registered) hid?.connect(device)
                         }, 3000)
                     } else {
-                        onStatus("Deconectat")
+                        onStatus("Disconnected")
                     }
                 }
-                BluetoothProfile.STATE_DISCONNECTING -> log("Se deconectează…")
+                BluetoothProfile.STATE_DISCONNECTING -> log("Disconnecting…")
             }
         }
 
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
-            log("Laptopul cere GET_REPORT tip=$type id=$id")
+            log("Host requests GET_REPORT type=$type id=$id")
             val size = when (id.toInt()) { 2 -> 4; 3 -> 1; else -> 8 }
             hid?.replyReport(device, type, id, ByteArray(size))
         }
@@ -152,20 +152,20 @@ class HidManager private constructor(private val context: Context) {
         // Unele laptopuri (mai ales Windows) trimit SET_REPORT / SET_PROTOCOL la conectare și
         // închid legătura dacă nu primesc confirmare. Le confirmăm pe toate.
         override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray) {
-            log("Laptopul trimite SET_REPORT tip=$type id=$id (${data.size} octeți)")
+            log("Host sends SET_REPORT type=$type id=$id (${data.size} bytes)")
             hid?.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
         }
 
         override fun onSetProtocol(device: BluetoothDevice, protocol: Byte) {
-            log("Laptopul cere protocol " + if (protocol.toInt() == 0) "BOOT (simplificat)" else "REPORT (normal)")
+            log("Host requests protocol " + if (protocol.toInt() == 0) "BOOT (simplified)" else "REPORT (normal)")
         }
 
         override fun onInterruptData(device: BluetoothDevice, reportId: Byte, data: ByteArray) {
-            log("Date de la laptop: id=$reportId (${data.size} octeți)")
+            log("Data from host: id=$reportId (${data.size} bytes)")
         }
 
         override fun onVirtualCableUnplug(device: BluetoothDevice) {
-            log("Laptopul a „scos cablul virtual” (a uitat dispozitivul)")
+            log("Host \"unplugged the virtual cable\" (forgot the device)")
         }
     }
 
@@ -173,21 +173,21 @@ class HidManager private constructor(private val context: Context) {
     @Synchronized
     fun start() {
         if (started) { onStatus(lastStatus); return }
-        val a = adapter ?: return onStatus("Telefonul nu are Bluetooth")
-        if (!a.isEnabled) return onStatus("Pornește Bluetooth-ul și redeschide aplicația")
+        val a = adapter ?: return onStatus("This phone has no Bluetooth")
+        if (!a.isEnabled) return onStatus("Turn on Bluetooth and reopen the app")
         started = true
         a.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
                 val h = proxy as BluetoothHidDevice
                 hid = h
                 val sdp = BluetoothHidDeviceAppSdpSettings(
-                    "Tastatura BT", "Tastatura si touchpad", "Android",
+                    "Tastatura BT", "Keyboard and touchpad", "Android",
                     BluetoothHidDevice.SUBCLASS1_COMBO, REPORT_MAP
                 )
                 // Fără setări QoS: limitau debitul și pe unele laptopuri touchpad-ul se bloca.
                 val ok = h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
-                if (!ok) onStatus("Telefonul nu permite modul tastatură Bluetooth (HID)")
-                else log("Cerere de înregistrare HID trimisă")
+                if (!ok) onStatus("This phone does not support Bluetooth keyboard mode (HID)")
+                else log("HID registration request sent")
             }
 
             override fun onServiceDisconnected(profile: Int) {
@@ -195,7 +195,7 @@ class HidManager private constructor(private val context: Context) {
                 registered = false
                 host = null
                 started = false
-                onStatus("Serviciul HID s-a oprit. Redeschide aplicația.")
+                onStatus("HID service stopped. Reopen the app.")
             }
         }, BluetoothProfile.HID_DEVICE)
     }
@@ -219,7 +219,7 @@ class HidManager private constructor(private val context: Context) {
         val h = hid
         if (h == null || !registered) {
             pendingConnect = device
-            onStatus("Aștept serviciul HID…")
+            onStatus("Waiting for HID service…")
             return
         }
         host?.let { if (it.address != device.address) h.disconnect(it) }
@@ -285,13 +285,13 @@ class HidManager private constructor(private val context: Context) {
         val name = device.name ?: device.address
         val sec = warmupSec
         warmupUntil = android.os.SystemClock.uptimeMillis() + sec * 1000L
-        log("Pauză de $sec s după conectare")
+        log("Waiting $sec s after connecting")
         fun tick(left: Int) {
             if (host?.address != device.address) return       // s-a deconectat între timp
             if (left <= 0) {
-                onStatus("Conectat la $name")
+                onStatus("Connected to $name")
             } else {
-                onStatus("Conectat la $name — touchpad gata în $left s")
+                onStatus("Connected to $name — touchpad ready in $left s")
                 main.postDelayed({ tick(left - 1) }, 1000)
             }
         }
@@ -338,7 +338,7 @@ class HidManager private constructor(private val context: Context) {
                 } else if (firstMotionAfterConnect) {
                     rampUntil = now + 1500
                     firstMotionAfterConnect = false
-                    log("Prima mișcare după conectare: pornire lină 1,5 s")
+                    log("First movement after connecting: smooth start 1.5 s")
                 } else if (now - lastMotionAt > 2000) {
                     rampUntil = now + 600
                 }
@@ -382,7 +382,7 @@ class HidManager private constructor(private val context: Context) {
             val ok = send(2, byteArrayOf(b.toByte(), x.toByte(), y.toByte(), w.toByte()))
             if (!ok) {
                 sendFails++
-                if (sendFails == 1 || sendFails % 50 == 0) log("Pachet de mouse refuzat (de $sendFails ori)")
+                if (sendFails == 1 || sendFails % 50 == 0) log("Mouse packet rejected ($sendFails times)")
                 // coada e plină: punem mișcarea înapoi și încercăm puțin mai târziu
                 synchronized(motionLock) {
                     accX = (accX + x).coerceIn(-400, 400)
