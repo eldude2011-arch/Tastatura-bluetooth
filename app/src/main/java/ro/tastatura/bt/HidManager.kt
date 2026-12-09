@@ -7,7 +7,11 @@ import android.bluetooth.BluetoothHidDevice
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
@@ -58,9 +62,22 @@ class HidManager private constructor(private val context: Context) {
 
     private val adapter: BluetoothAdapter? =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+    @Volatile
     private var hid: BluetoothHidDevice? = null
+    @Volatile
     private var registered = false
+    @Volatile
     private var pendingConnect: BluetoothDevice? = null
+
+    // ---------- pornirea serviciului HID, cu reîncercări ----------
+    /** Câte încercări de înregistrare am făcut la rând fără răspuns de la Android. */
+    private var registerAttempts = 0
+    /** Când am început ultima încercare (proxy sau înregistrare); 0 = nu așteptăm nimic. */
+    @Volatile
+    private var waitingSince = 0L
+    /** Am cerut noi anularea înregistrării; ignorăm „neînregistrat” care vine după. */
+    @Volatile
+    private var expectingUnregister = false
     private val prefs = context.getSharedPreferences("setari", Context.MODE_PRIVATE)
 
     /** Adresa ultimului dispozitiv la care ne-am conectat (pentru conectare automată). */
@@ -74,8 +91,18 @@ class HidManager private constructor(private val context: Context) {
 
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
+            log("Android: HID app " + (if (registered) "registered" else "not registered") +
+                (pluggedDevice?.let { " (device ${it.name ?: it.address})" } ?: ""))
+            if (!registered && expectingUnregister) {
+                // răspunsul la anularea cerută de noi înainte de o nouă înregistrare
+                expectingUnregister = false
+                return
+            }
             this@HidManager.registered = registered
             if (registered) {
+                main.removeCallbacks(watchdog)
+                registerAttempts = 0
+                waitingSince = 0
                 if (host == null) onStatus("Ready. Pick a device and tap Connect.")
                 val chosen = pendingConnect
                 pendingConnect = null
@@ -96,7 +123,19 @@ class HidManager private constructor(private val context: Context) {
                     }
                 }
             } else {
-                onStatus("HID profile not registered")
+                // Android a pierdut înregistrarea (alt program a preluat HID-ul, Bluetooth repornit etc.)
+                host = null
+                if (hid != null && adapter?.isEnabled == true) {
+                    onStatus("HID registration lost, registering again…")
+                    main.postDelayed({
+                        if (!this@HidManager.registered && hid != null) {
+                            registerAttempts = 0
+                            registerHid()
+                        }
+                    }, 1000)
+                } else {
+                    onStatus("HID profile not registered")
+                }
             }
         }
 
@@ -172,32 +211,145 @@ class HidManager private constructor(private val context: Context) {
     /** Se poate apela de câte ori vrei; pornește serviciul HID o singură dată. */
     @Synchronized
     fun start() {
+        listenBluetoothState()
         if (started) { onStatus(lastStatus); return }
         val a = adapter ?: return onStatus("This phone has no Bluetooth")
-        if (!a.isEnabled) return onStatus("Turn on Bluetooth and reopen the app")
+        if (!a.isEnabled) return onStatus("Bluetooth is off. Turn it on and the app will start by itself.")
         started = true
-        a.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
+        if (registerAttempts == 0) registerAttempts = 1
+        waitingSince = android.os.SystemClock.uptimeMillis()
+        armWatchdog()
+        log("Requesting HID service from Android")
+        val ok = a.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-                val h = proxy as BluetoothHidDevice
-                hid = h
-                val sdp = BluetoothHidDeviceAppSdpSettings(
-                    "BT Touchpad", "Keyboard and touchpad", "Android",
-                    BluetoothHidDevice.SUBCLASS1_COMBO, REPORT_MAP
-                )
-                // Fără setări QoS: limitau debitul și pe unele laptopuri touchpad-ul se bloca.
-                val ok = h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
-                if (!ok) onStatus("This phone does not support Bluetooth keyboard mode (HID)")
-                else log("HID registration request sent")
+                hid = proxy as BluetoothHidDevice
+                log("HID service available")
+                registerHid(firstTry = true)
             }
 
             override fun onServiceDisconnected(profile: Int) {
+                main.removeCallbacks(watchdog)
                 hid = null
                 registered = false
                 host = null
                 started = false
-                onStatus("HID service stopped. Reopen the app.")
+                if (adapter?.isEnabled == true) {
+                    onStatus("HID service stopped, restarting…")
+                    registerAttempts = 0
+                    main.postDelayed({ if (!started) start() }, 1500)
+                } else {
+                    onStatus("Bluetooth is off")
+                }
             }
         }, BluetoothProfile.HID_DEVICE)
+        if (!ok) log("Android refused the HID service request")
+    }
+
+    /** Înregistrează aplicația ca tastatură/mouse. La reîncercări anulează întâi înregistrarea veche. */
+    private fun registerHid(firstTry: Boolean = false) {
+        val h = hid ?: return
+        if (!firstTry) {
+            registerAttempts++
+            onStatus("Registering HID… (attempt $registerAttempts/$MAX_REGISTER_ATTEMPTS)")
+            try {
+                expectingUnregister = true
+                h.unregisterApp()
+            } catch (e: Exception) {
+                expectingUnregister = false
+                log("Unregister failed: ${e.message}")
+            }
+        }
+        waitingSince = android.os.SystemClock.uptimeMillis()
+        armWatchdog()
+        val sdp = BluetoothHidDeviceAppSdpSettings(
+            "BT Touchpad", "Keyboard and touchpad", "Android",
+            BluetoothHidDevice.SUBCLASS1_COMBO, REPORT_MAP
+        )
+        // Fără setări QoS: limitau debitul și pe unele laptopuri touchpad-ul se bloca.
+        val ok = try {
+            h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
+        } catch (e: Exception) {
+            log("Register error: ${e.message}")
+            false
+        }
+        if (ok) log("HID registration request sent (attempt $registerAttempts)")
+        else log("Android rejected the HID registration request (attempt $registerAttempts)")
+    }
+
+    private fun armWatchdog() {
+        main.removeCallbacks(watchdog)
+        main.postDelayed(watchdog, REGISTER_TIMEOUT_MS)
+    }
+
+    /** Dacă Android nu răspunde în 5 s, reîncercăm; după 3 încercări ne oprim și spunem ce să faci. */
+    private val watchdog = Runnable {
+        if (registered || adapter?.isEnabled != true) return@Runnable
+        log("No answer from Android in ${REGISTER_TIMEOUT_MS / 1000} s")
+        if (registerAttempts >= MAX_REGISTER_ATTEMPTS) {
+            waitingSince = 0
+            onStatus("HID did not start. Tap Connect to retry, or turn Bluetooth off and on.")
+            return@Runnable
+        }
+        if (hid != null) {
+            registerHid()
+        } else {
+            // serviciul HID nu a răspuns deloc: cerem altul
+            registerAttempts++
+            onStatus("Starting HID service… (attempt $registerAttempts/$MAX_REGISTER_ATTEMPTS)")
+            synchronized(this) { started = false }
+            start()
+        }
+    }
+
+    /** Repornire forțată (din butonul Connect, când așteptarea durează prea mult). */
+    private fun restartHid() {
+        log("Forced HID restart")
+        registerAttempts = 0
+        if (hid != null) {
+            registerHid()
+        } else {
+            synchronized(this) { started = false }
+            start()
+        }
+    }
+
+    // ---------- Bluetooth pornit / oprit ----------
+    private var stateReceiverOn = false
+
+    private val stateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                    if (!started && hid == null && lastStatus == "Bluetooth is off") return
+                    main.removeCallbacks(watchdog)
+                    hid?.let { h ->
+                        try { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, h) } catch (_: Exception) {}
+                    }
+                    hid = null
+                    registered = false
+                    host = null
+                    waitingSince = 0
+                    synchronized(this@HidManager) { started = false }
+                    onStatus("Bluetooth is off")
+                }
+                BluetoothAdapter.STATE_ON -> {
+                    onStatus("Bluetooth is back on, restarting…")
+                    registerAttempts = 0
+                    main.postDelayed({ if (!started) start() }, 1000)
+                }
+            }
+        }
+    }
+
+    private fun listenBluetoothState() {
+        if (stateReceiverOn) return
+        stateReceiverOn = true
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            context.registerReceiver(stateReceiver, filter)
+        }
     }
 
     /** Deconectare la cerere (butonul „Deconectează”). Serviciul rămâne pornit. */
@@ -219,6 +371,13 @@ class HidManager private constructor(private val context: Context) {
         val h = hid
         if (h == null || !registered) {
             pendingConnect = device
+            val since = waitingSince
+            val now = android.os.SystemClock.uptimeMillis()
+            when {
+                adapter?.isEnabled != true -> { onStatus("Bluetooth is off"); return }
+                !started -> start()
+                since == 0L || now - since > REGISTER_TIMEOUT_MS -> restartHid()
+            }
             onStatus("Waiting for HID service…")
             return
         }
@@ -432,6 +591,8 @@ class HidManager private constructor(private val context: Context) {
     companion object {
         const val DEFAULT_INTERVAL = 40
         const val MAX_RECONNECTS = 3
+        const val MAX_REGISTER_ATTEMPTS = 3
+        const val REGISTER_TIMEOUT_MS = 5000L
 
         @Volatile
         private var instance: HidManager? = null
