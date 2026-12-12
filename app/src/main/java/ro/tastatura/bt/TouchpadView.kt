@@ -20,7 +20,11 @@ import kotlin.math.min
  *  - accelerație: mișcare lentă = precizie, mișcare rapidă = distanță mare,
  *  - distanțele se calculează în dp, deci merge la fel pe orice ecran.
  */
-class TouchpadView(context: Context, private val hid: HidManager) : View(context) {
+class TouchpadView(context: Context, private val output: () -> Output) : View(context) {
+
+    /** Bluetooth or Wi-Fi, whichever mode is active right now. */
+    private val hid: Output
+        get() = output()
 
     /** 0.5 … 3.0, setat din bara de sensibilitate */
     var sensitivity = 1.0f

@@ -11,8 +11,8 @@ android {
         applicationId = "ro.tastatura.bt"
         minSdk = 28          // Android 9+ (API-ul BluetoothHidDevice)
         targetSdk = 34
-        versionCode = 24
-        versionName = "1.23"
+        versionCode = 25
+        versionName = "1.24"
     }
     // Aceeași cheie la fiecare compilare, ca versiunile noi să se instaleze peste cele vechi.
     signingConfigs {
@@ -33,7 +33,3 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-dependencies {
-    // Recunoaștere text pe telefon (fără internet), pentru adresa Bluetooth din captura de ecran
-    implementation("com.google.mlkit:text-recognition:16.0.1")
-}

@@ -7,21 +7,24 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.EditorInfo
-import android.widget.ArrayAdapter
+import android.widget.AdapterView
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -34,10 +37,25 @@ import android.widget.TextView
 class MainActivity : Activity() {
 
     private lateinit var hid: HidManager
+    private lateinit var wifi: WifiClient
     private lateinit var status: TextView
     private lateinit var spinner: Spinner
-    private var devices: List<BluetoothDevice> = emptyList()
     private var ignoreChanges = false
+
+    // ---------------- mod: Bluetooth sau Wi-Fi ----------------
+    private var wifiMode = false
+    /** Unde pleacă touchpad-ul și tastele acum. */
+    private val out: Output
+        get() = if (wifiMode) wifi else hid
+
+    private lateinit var modeBtn: Button
+    private lateinit var visibleBtn: Button
+    /** Setările care țin doar de Bluetooth (se ascund în modul Wi-Fi). */
+    private val btOnlyViews = mutableListOf<View>()
+
+    private lateinit var touchpad: TouchpadView
+    private lateinit var sensLabel: TextView
+    private lateinit var sensSeek: SeekBar
 
     private lateinit var intervalLabel: TextView
     private lateinit var intervalSeek: SeekBar
@@ -60,17 +78,22 @@ class MainActivity : Activity() {
 
     private lateinit var input: EditText
     // Caracter invizibil ținut mereu la începutul casetei, ca Backspace să meargă și când pare goală.
-    private val marker = "\u200B"
+    private val marker = "​"
     private var lastText = marker
+
+    private val prefs by lazy { getSharedPreferences("setari", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hid = HidManager.get(this)
+        wifi = WifiClient.get(this)
+        wifiMode = prefs.getString("mod", "bt") == "wifi"
         // pe ecranul blocat: aplicația apare peste lock screen dacă opțiunea e pornită
-        setShowWhenLocked(getSharedPreferences("setari", MODE_PRIVATE).getBoolean("lock_screen", true))
+        setShowWhenLocked(prefs.getBoolean("lock_screen", true))
         setContentView(buildUi())
-        status.text = hid.lastStatus
-        hid.listener = { msg -> runOnUiThread { status.text = msg; syncIntervalSeek() } }
+        applyMode()
+        hid.listener = { msg -> runOnUiThread { if (!wifiMode) status.text = msg; syncIntervalSeek(); onConnectionChanged() } }
+        wifi.listener = { msg -> runOnUiThread { if (wifiMode) status.text = msg; onConnectionChanged() } }
 
         val perms = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 31) {
@@ -81,28 +104,32 @@ class MainActivity : Activity() {
         val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) {
             requestPermissions(missing.toTypedArray(), 1)
+            if (wifiMode) startWifi()
             return
         }
-        startHid()
+        if (wifiMode) startWifi() else startHid()
     }
 
     override fun onRequestPermissionsResult(rc: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(rc, perms, results)
-        if (rc == RC_IMAGES) {
-            // fără acces la poze alegi captura din galerie
-            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) openSettingsForScreenshot()
-            else pickScreenshot()
-            return
-        }
+        if (wifiMode) return          // modul Wi-Fi nu are nevoie de Bluetooth
         // notificările sunt opționale; contează doar permisiunile Bluetooth
-        val btOk = Build.VERSION.SDK_INT < 31 || listOf(
-            Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE
-        ).all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
-        if (btOk) {
+        if (btPermissionsOk()) {
             startHid()
         } else {
             status.text = "The app cannot work without Bluetooth permission."
         }
+    }
+
+    private fun btPermissionsOk() = Build.VERSION.SDK_INT < 31 || listOf(
+        Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE
+    ).all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    override fun onResume() {
+        super.onResume()
+        // lista se reîmprospătează singură (în locul vechiului buton „List”)
+        if (wifiMode) refreshPcs(search = true)
+        else if (btPermissionsOk()) refreshDevices()
     }
 
     // ---------------- butoanele fizice de volum ----------------
@@ -110,18 +137,18 @@ class MainActivity : Activity() {
     private var volumeKeysToHost = true
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (volumeKeysToHost && hid.host != null) {
+        if (volumeKeysToHost && out.isConnected) {
             when (keyCode) {
                 // fiecare apăsare (și repetarea când ții apăsat) schimbă volumul pe dispozitiv
-                KeyEvent.KEYCODE_VOLUME_UP -> { hid.media(HidManager.MEDIA_VOL_UP); return true }
-                KeyEvent.KEYCODE_VOLUME_DOWN -> { hid.media(HidManager.MEDIA_VOL_DOWN); return true }
+                KeyEvent.KEYCODE_VOLUME_UP -> { out.media(HidManager.MEDIA_VOL_UP); return true }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> { out.media(HidManager.MEDIA_VOL_DOWN); return true }
             }
         }
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (volumeKeysToHost && hid.host != null &&
+        if (volumeKeysToHost && out.isConnected &&
             (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
         ) return true   // nu lăsăm telefonul să-și schimbe propriul volum
         return super.onKeyUp(keyCode, event)
@@ -131,6 +158,7 @@ class MainActivity : Activity() {
         // NU închidem legătura: rămâne deschisă cât timp aplicația trăiește în fundal,
         // ca la revenire să meargă imediat. Doar ne dezabonăm de la mesaje.
         hid.listener = null
+        wifi.listener = null
         super.onDestroy()
     }
 
@@ -140,14 +168,210 @@ class MainActivity : Activity() {
         refreshDevices()
     }
 
+    /** Modul Wi-Fi: caută calculatoarele și se reconectează la ultimul folosit. */
+    private fun startWifi() {
+        refreshPcs(search = false)
+        wifi.autoConnectLast()
+        refreshPcs(search = true)
+    }
+
+    private var lastBtConnected = false
+    private var lastWifiConnected = false
+
+    private fun onConnectionChanged() {
+        val bt = hid.isConnected
+        val w = wifi.isConnected
+        if (bt == lastBtConnected && w == lastWifiConnected) return
+        lastBtConnected = bt
+        lastWifiConnected = w
+        // după o conectare reușită, dispozitivul trece primul în listă
+        if (wifiMode) refreshPcs(search = false)
+        else if (btPermissionsOk()) refreshDevices()
+        if (w) KeepAliveService.start(this)
+    }
+
+    // ---------------- schimbarea modului (butonul pus în locul lui „List”) ----------------
+
+    private fun toggleMode() {
+        wifiMode = !wifiMode
+        prefs.edit().putString("mod", if (wifiMode) "wifi" else "bt").apply()
+        applyMode()
+        if (wifiMode) {
+            startWifi()
+        } else if (btPermissionsOk()) {
+            startHid()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE), 1)
+        }
+    }
+
+    /** Arată butoanele și setările modului ales. */
+    private fun applyMode() {
+        modeBtn.text = if (wifiMode) "Mode: Wi-Fi" else "Mode: BT"
+        visibleBtn.isEnabled = !wifiMode
+        visibleBtn.alpha = if (wifiMode) 0.4f else 1f
+        btOnlyViews.forEach { it.visibility = if (wifiMode) View.GONE else View.VISIBLE }
+        status.text = out.lastStatus
+        // sensibilitatea e ținută separat pentru Bluetooth și Wi-Fi
+        val step = prefs.getInt(sensKey(), 5)
+        sensSeek.progress = step
+        touchpad.sensitivity = 0.5f + step / 10f
+        sensLabel.text = "Sensitivity: %.1f".format(touchpad.sensitivity)
+        othersExpanded = false
+        if (wifiMode) refreshPcs(search = false) else if (btPermissionsOk()) refreshDevices() else setEntries(emptyList(), -1)
+    }
+
+    private fun sensKey() = if (wifiMode) "sensibilitate_wifi" else "sensibilitate"
+
+    // ---------------- lista din drop-down ----------------
+
+    private sealed class Entry {
+        class Bt(val device: BluetoothDevice) : Entry()
+        class Pc(val pc: WifiClient.Pc) : Entry()
+        class Info(val text: String) : Entry()
+        object Separator : Entry()
+        object ShowOthers : Entry()
+        object SearchPcs : Entry()
+    }
+
+    private var entries: List<Entry> = emptyList()
+    private var selectedIndex = -1
+    private var othersExpanded = false
+    private var ignoreSelection = false
+    /** Calculatoarele găsite la ultima căutare Wi-Fi. */
+    private var foundPcs: List<WifiClient.Pc> = emptyList()
+    private var searching = false
+
+    /**
+     * Bluetooth: sus dispozitivele folosite cu aplicația (ultimul folosit primul),
+     * apoi o linie și „Show other devices”, care arată restul dispozitivelor asociate.
+     */
     private fun refreshDevices() {
-        devices = hid.bondedDevices()
-        val names = devices.map { it.name ?: it.address }
-            .ifEmpty { listOf("(no paired devices)") }
-        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
-        // selectăm automat ultimul dispozitiv folosit
-        val last = devices.indexOfFirst { it.address == hid.lastAddress }
-        if (last >= 0) spinner.setSelection(last)
+        if (wifiMode) return
+        val all = hid.bondedDevices()
+        val used = all.filter { hid.lastUsed(it) > 0 }.sortedByDescending { hid.lastUsed(it) }
+        val others = all.filter { hid.lastUsed(it) == 0L }
+        val list = mutableListOf<Entry>()
+        if (used.isEmpty()) {
+            // nimic folosit încă: arătăm direct toate dispozitivele
+            others.forEach { list += Entry.Bt(it) }
+        } else {
+            used.forEach { list += Entry.Bt(it) }
+            if (others.isNotEmpty()) {
+                list += Entry.Separator
+                if (othersExpanded) others.forEach { list += Entry.Bt(it) } else list += Entry.ShowOthers
+            }
+        }
+        if (list.isEmpty()) list += Entry.Info("(no paired devices)")
+        // păstrăm selecția curentă; altfel dispozitivul conectat sau ultimul folosit
+        val keep = (entries.getOrNull(selectedIndex) as? Entry.Bt)?.device?.address
+            ?: hid.host?.address ?: hid.lastAddress
+        setEntries(list, list.indexOfFirst { it is Entry.Bt && it.device.address == keep })
+    }
+
+    /** Wi-Fi: calculatoarele folosite înainte (ultimul primul) + cele găsite acum, apoi „Search again”. */
+    private fun refreshPcs(search: Boolean) {
+        if (!wifiMode) return
+        val known = wifi.knownPcs()
+        val list = mutableListOf<Entry>()
+        known.forEach { list += Entry.Pc(it) }
+        val newOnes = foundPcs.filter { f -> known.none { it.id == f.id } }
+        if (known.isNotEmpty() && newOnes.isNotEmpty()) list += Entry.Separator
+        newOnes.forEach { list += Entry.Pc(it) }
+        if (list.isEmpty()) {
+            list += Entry.Info(if (searching) "Searching for computers…" else "(no computers found)")
+        }
+        list += Entry.SearchPcs
+        val keep = (entries.getOrNull(selectedIndex) as? Entry.Pc)?.pc?.id ?: wifi.lastPcId
+        val idx = list.indexOfFirst { it is Entry.Pc && it.pc.id == keep }
+        setEntries(list, if (idx >= 0) idx else list.indexOfFirst { it is Entry.Pc })
+        if (search && !searching) {
+            searching = true
+            if (list.none { it is Entry.Pc }) setEntries(list.map { if (it is Entry.Info) Entry.Info("Searching for computers…") else it }, -1)
+            wifi.discover { found ->
+                searching = false
+                foundPcs = found
+                refreshPcs(search = false)
+            }
+        }
+    }
+
+    private fun setEntries(list: List<Entry>, select: Int) {
+        entries = list
+        selectedIndex = if (select >= 0) select else list.indexOfFirst { it is Entry.Bt || it is Entry.Pc }
+        ignoreSelection = true
+        spinner.adapter = EntryAdapter()
+        if (selectedIndex >= 0) spinner.setSelection(selectedIndex)
+        spinner.post { ignoreSelection = false }
+    }
+
+    private fun entryLabel(e: Entry): String = when (e) {
+        is Entry.Bt -> e.device.name ?: e.device.address
+        is Entry.Pc -> e.pc.name + (if (foundPcs.any { it.id == e.pc.id }) "" else "  (not seen now)")
+        is Entry.Info -> e.text
+        Entry.Separator -> ""
+        Entry.ShowOthers -> "Show other devices ▾"
+        Entry.SearchPcs -> if (searching) "Searching…" else "↻ Search again"
+    }
+
+    /** Ce s-a ales din listă. Rândurile-acțiune fac ceva și lasă selecția pe dispozitivul de dinainte. */
+    private fun onEntryPicked(position: Int) {
+        if (ignoreSelection) return
+        when (entries.getOrNull(position)) {
+            is Entry.Bt, is Entry.Pc -> selectedIndex = position
+            Entry.ShowOthers -> {
+                othersExpanded = true
+                refreshDevices()
+                spinner.post { spinner.performClick() }      // redeschide lista, acum completă
+            }
+            Entry.SearchPcs -> refreshPcs(search = true)
+            else -> restoreSelection()
+        }
+    }
+
+    private fun restoreSelection() {
+        ignoreSelection = true
+        if (selectedIndex >= 0) spinner.setSelection(selectedIndex)
+        spinner.post { ignoreSelection = false }
+    }
+
+    private inner class EntryAdapter : BaseAdapter() {
+        override fun getCount() = entries.size
+        override fun getItem(position: Int): Any = entries[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun areAllItemsEnabled() = false
+        override fun isEnabled(position: Int) =
+            entries[position] !is Entry.Separator && entries[position] !is Entry.Info
+
+        /** Spinner-ul închis arată dispozitivul ales. */
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+            label(entryLabel(entries.getOrNull(selectedIndex) ?: entries[position]), dp(10))
+
+        override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val e = entries[position]
+            if (e is Entry.Separator) {
+                // linie subțire între dispozitivele folosite și celelalte
+                return LinearLayout(this@MainActivity).apply {
+                    setPadding(dp(12), dp(4), dp(12), dp(4))
+                    addView(View(this@MainActivity).apply { setBackgroundColor(0xFF5A5A5A.toInt()) },
+                        LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1))))
+                }
+            }
+            return label(entryLabel(e), dp(14)).apply {
+                if (e is Entry.ShowOthers || e is Entry.SearchPcs || e is Entry.Info) {
+                    setTypeface(typeface, Typeface.ITALIC)
+                    setTextColor(0xFFB0B0B0.toInt())
+                }
+            }
+        }
+
+        private fun label(text: String, vPad: Int) = TextView(this@MainActivity).apply {
+            this.text = text
+            textSize = 16f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(dp(12), vPad, dp(12), vPad)
+            maxLines = 1
+        }
     }
 
     // ---------------- interfață ----------------
@@ -158,7 +382,7 @@ class MainActivity : Activity() {
             setPadding(24, 24, 24, 24)
         }
 
-        // ---- meniul ascuns: conexiune + setări + taste speciale ----
+        // ---- meniul ascuns: conexiune + setări ----
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -176,43 +400,41 @@ class MainActivity : Activity() {
         }
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
             addView(status, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(menuBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         })
         root.addView(menu, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         spinner = Spinner(this)
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, position: Int, id: Long) = onEntryPicked(position)
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
         menu.addView(spinner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        modeBtn = btn("Mode: BT") { toggleMode() }
+        visibleBtn = btn("Make visible") { makeVisible() }
         menu.addView(row(
-            btn("Connect") {
-                devices.getOrNull(spinner.selectedItemPosition)?.let {
-                    KeepAliveService.start(this)
-                    hid.connect(it)
-                }
-            },
+            btn("Connect") { connectSelected() },
             btn("Disconnect") {
-                hid.disconnect()
-                KeepAliveService.stop(this)
+                out.disconnect()
+                if (!hid.isConnected && !wifi.isConnected) KeepAliveService.stop(this)
             },
-            btn("↻ List") { refreshDevices() },
-            btn("Make visible") { makeVisible() }
+            modeBtn,
+            visibleBtn
         ))
 
-        val touchpad = TouchpadView(this, hid)
-        val prefs = getSharedPreferences("setari", MODE_PRIVATE)
-        // bara 0..25  =>  sensibilitate 0.5 … 3.0
-        val savedStep = prefs.getInt("sensibilitate", 5)
-        touchpad.sensitivity = 0.5f + savedStep / 10f
-        val sensLabel = TextView(this).apply { text = "Sensitivity: %.1f".format(touchpad.sensitivity) }
-        val seek = SeekBar(this).apply {
+        touchpad = TouchpadView(this) { out }
+        // bara 0..25  =>  sensibilitate 0.5 … 3.0 (ținută separat pentru BT și Wi-Fi)
+        sensLabel = TextView(this)
+        sensSeek = SeekBar(this).apply {
             max = 25
-            progress = savedStep
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
                     touchpad.sensitivity = 0.5f + value / 10f
                     sensLabel.text = "Sensitivity: %.1f".format(touchpad.sensitivity)
-                    prefs.edit().putInt("sensibilitate", value).apply()
+                    if (fromUser) prefs.edit().putInt(sensKey(), value).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar) {}
                 override fun onStopTrackingTouch(sb: SeekBar) {}
@@ -221,10 +443,10 @@ class MainActivity : Activity() {
         menu.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(sensLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(seek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(sensSeek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
 
-        // interval între pachete: 8 … 60 ms, ținut minte separat pentru fiecare dispozitiv
+        // interval între pachete: 8 … 60 ms, ținut minte separat pentru fiecare dispozitiv (doar BT)
         intervalLabel = TextView(this)
         intervalSeek = SeekBar(this).apply {
             max = 52
@@ -242,7 +464,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             addView(intervalLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(intervalSeek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }.also { btOnlyViews += it }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // pauză după conectare: 0 … 5 s (0 = fără pauză), ținută minte pentru fiecare dispozitiv
         warmupLabel = TextView(this)
@@ -261,7 +483,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             addView(warmupLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(warmupSeek, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }.also { btOnlyViews += it }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // pornire lină: primele pachete după o pauză pleacă mai rar (se poate opri, pe dispozitiv)
         smoothCheck = CheckBox(this).apply {
@@ -269,10 +491,11 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, checked -> if (!syncing) hid.setSmoothStart(checked) }
         }
         menu.addView(smoothCheck)
+        btOnlyViews += smoothCheck
         menu.addView(TextView(this).apply {
             text = "Interval, delay and smooth start are saved for the currently connected device."
             textSize = 12f
-        })
+        }.also { btOnlyViews += it })
         syncIntervalSeek()
 
         volumeKeysToHost = prefs.getBoolean("volum_fizic", true)
@@ -292,13 +515,7 @@ class MainActivity : Activity() {
                 setShowWhenLocked(checked)
             }
         })
-        menu.addView(row(
-            btn("Connection log") { showLog() },
-            btn("Swift Pair (beta)") { startSwiftPair() }.apply {
-                // apăsare lungă: schimbi adresa Bluetooth a telefonului
-                setOnLongClickListener { askPhoneMac { startSwiftPair() }; true }
-            }
-        ), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        menu.addView(row(btn("Connection log") { showLog() }), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // ---- mereu vizibile: caseta de scris, butoanele media, touchpad-ul și click-urile ----
         root.addView(LinearLayout(this).apply {
@@ -309,17 +526,22 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8 })
 
         root.addView(row(
-            btn("Esc") { hid.key(KeyMap.ESC) },
-            btn("Mute") { hid.media(HidManager.MEDIA_MUTE) },
+            btn("Esc") { out.key(KeyMap.ESC, 0) },
+            btn("Mute") { out.media(HidManager.MEDIA_MUTE) },
             // săgeata stângă e săgeata dreaptă oglindită, ca să aibă exact aceeași mărime
-            repeatBtn("→") { hid.key(KeyMap.LEFT) }.apply { scaleX = -1f },
-            repeatBtn("→") { hid.key(KeyMap.RIGHT) },
-            btn("⏯") { hid.media(HidManager.MEDIA_PLAY) }
+            repeatBtn("→") { out.key(KeyMap.LEFT, 0) }.apply { scaleX = -1f },
+            repeatBtn("→") { out.key(KeyMap.RIGHT, 0) },
+            btn("⏯") { out.media(HidManager.MEDIA_PLAY) }
         ))
 
         root.addView(
             touchpad,
-            LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = 8; bottomMargin = 12 }
+            LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = 8 }
+        )
+        // banda de scroll orizontal, lipită de touchpad (piesă separată, se poate scoate ușor)
+        root.addView(
+            HScrollStrip(this) { out },
+            LinearLayout.LayoutParams(MATCH_PARENT, dp(30)).apply { bottomMargin = 12 }
         )
 
         root.addView(row(
@@ -329,12 +551,18 @@ class MainActivity : Activity() {
         return root
     }
 
-    /** Deschide tastatura telefonului pe caseta de scris. */
-    private fun showKeyboard() {
-        input.requestFocus()
-        input.setSelection(input.text.length)
-        val imm = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-        imm.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+    private fun connectSelected() {
+        when (val e = entries.getOrNull(selectedIndex)) {
+            is Entry.Bt -> if (!wifiMode) {
+                KeepAliveService.start(this)
+                hid.connect(e.device)
+            }
+            is Entry.Pc -> if (wifiMode) {
+                KeepAliveService.start(this)
+                wifi.connect(e.pc)
+            }
+            else -> status.text = if (wifiMode) "No computer selected. Is BT Touchpad PC running on it?" else "No device selected."
+        }
     }
 
     private fun buildInput(): EditText = EditText(this).apply {
@@ -364,8 +592,8 @@ class MainActivity : Activity() {
                 while (common < old.length && common < new.length && old[common] == new[common]) common++
                 val deleted = old.length - common
                 val added = new.substring(common).replace(marker, "")
-                repeat(deleted) { hid.key(KeyMap.BACKSPACE) }
-                if (added.isNotEmpty()) hid.typeText(added)
+                repeat(deleted) { out.key(KeyMap.BACKSPACE, 0) }
+                if (added.isNotEmpty()) out.typeText(added)
 
                 // marcajul invizibil trebuie să rămână la început; textul foarte lung se scurtează
                 var fixed = new
@@ -382,18 +610,6 @@ class MainActivity : Activity() {
         })
     }
 
-    // ---------------- butoanele ⌫, ⏎ și Golește lucrează prin casetă ----------------
-
-    private fun backspace() {
-        val t = input.text
-        if (t.length > marker.length) {
-            t.delete(t.length - 1, t.length)      // caseta trimite singură Backspace
-            input.setSelection(input.text.length)
-        } else {
-            hid.key(KeyMap.BACKSPACE)              // caseta e goală: trimitem direct
-        }
-    }
-
     private fun enter() {
         input.text.append("\n")                   // caseta trimite singură Enter
         input.setSelection(input.text.length)
@@ -408,237 +624,12 @@ class MainActivity : Activity() {
         ignoreChanges = false
     }
 
-    /** Face telefonul vizibil 120 s (modul obișnuit, fără Swift Pair). */
+    /** Face telefonul vizibil 120 s, ca să-l găsească un laptop/TV nou. */
     private fun makeVisible() {
         startActivity(
             Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
                 .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, VISIBLE_SECONDS)
         )
-    }
-
-    /**
-     * Swift Pair (beta): face telefonul vizibil și trimite semnalul la care laptopurile
-     * cu Windows din apropiere arată pop-up-ul „New BT Touchpad found”.
-     */
-    private fun startSwiftPair() {
-        if (SwiftPair.savedMac(this) == null) {
-            val auto = SwiftPair.detectMac(this)
-            if (auto != null) {
-                SwiftPair.saveMac(this, auto)
-                hid.log("Swift Pair: phone address detected automatically ($auto)")
-            } else {
-                askPhoneMac { startSwiftPair() }
-                return
-            }
-        }
-        makeVisible()
-        SwiftPair.start(this, VISIBLE_SECONDS)
-    }
-
-    // ---------- adresa Bluetooth a telefonului (Android n-o dă aplicațiilor) ----------
-    private var macDialog: android.app.AlertDialog? = null
-    private var macField: EditText? = null
-    private var macThen: (() -> Unit)? = null
-    /** Când am trimis utilizatorul să facă o captură (secunde, ca în MediaStore); 0 = nu așteptăm. */
-    private var screenshotWaitSince = 0L
-
-    private val imagePermission: String
-        get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
-                else Manifest.permission.READ_EXTERNAL_STORAGE
-
-    /** Adresa a fost găsită: o completează, o salvează și continuă. */
-    private fun macFound(mac: String, source: String) {
-        macField?.setText(mac)
-        SwiftPair.saveMac(this, mac)
-        hid.log("Swift Pair: phone address taken from $source ($mac)")
-        android.widget.Toast.makeText(this, "Bluetooth address saved: $mac", android.widget.Toast.LENGTH_SHORT).show()
-        val then = macThen
-        macDialog?.dismiss()
-        then?.invoke()
-    }
-
-    /** Dacă în clipboard e o adresă Bluetooth, o folosește. */
-    private fun tryMacFromClipboard() {
-        val cm = getSystemService(android.content.ClipboardManager::class.java)
-        val text = try { cm.primaryClip?.getItemAt(0)?.coerceToText(this) } catch (_: Exception) { null }
-        SwiftPair.findMacIn(text)?.let { macFound(it, "clipboard") }
-    }
-
-    /** „Find automatically”: cere accesul la poze (o dată), apoi deschide Despre telefon. */
-    private fun findAutomatically() {
-        if (checkSelfPermission(imagePermission) == PackageManager.PERMISSION_GRANTED) {
-            openSettingsForScreenshot()
-        } else {
-            requestPermissions(arrayOf(imagePermission), RC_IMAGES)
-        }
-    }
-
-    private fun openSettingsForScreenshot() {
-        screenshotWaitSince = System.currentTimeMillis() / 1000 - 2
-        android.widget.Toast.makeText(
-            this, "Open Status information, take a screenshot, then press Back",
-            android.widget.Toast.LENGTH_LONG
-        ).show()
-        try {
-            startActivity(Intent(android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS))
-        } catch (_: Exception) {
-            startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
-        }
-    }
-
-    /** Alegi manual captura din galerie (dacă n-ai dat acces la poze sau n-a găsit-o). */
-    private fun pickScreenshot() {
-        screenshotWaitSince = 0
-        try {
-            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), RC_PICK)
-        } catch (e: Exception) {
-            hid.log("Cannot open gallery: ${e.message}")
-        }
-    }
-
-    @Deprecated("Activity API")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == RC_PICK && resultCode == RESULT_OK) {
-            data?.data?.let { readMacFromImage(it, fromPicker = true) }
-        }
-    }
-
-    /** La revenirea din Setări: caută cea mai nouă captură de ecran făcută între timp. */
-    private fun checkNewestScreenshot(retry: Boolean = true) {
-        val since = screenshotWaitSince
-        if (since == 0L) return
-        var uri: android.net.Uri? = null
-        try {
-            val col = android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            contentResolver.query(
-                col,
-                arrayOf(android.provider.MediaStore.Images.Media._ID),
-                "${android.provider.MediaStore.Images.Media.DATE_ADDED} >= ?",
-                arrayOf(since.toString()),
-                "${android.provider.MediaStore.Images.Media.DATE_ADDED} DESC"
-            )?.use { c ->
-                if (c.moveToFirst()) uri = android.content.ContentUris.withAppendedId(col, c.getLong(0))
-            }
-        } catch (e: Exception) {
-            hid.log("Cannot read screenshots: ${e.message}")
-        }
-        val found = uri
-        if (found != null) {
-            screenshotWaitSince = 0
-            readMacFromImage(found, fromPicker = false)
-        } else if (retry) {
-            // galeria are nevoie uneori de o secundă ca să vadă captura nouă
-            macField?.postDelayed({ checkNewestScreenshot(retry = false) }, 1500)
-        } else {
-            android.widget.Toast.makeText(
-                this, "No new screenshot found. Try again, or tap \"Pick screenshot\".",
-                android.widget.Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-
-    /** Recunoaște textul din imagine (pe telefon, fără internet) și caută adresa Bluetooth. */
-    private fun readMacFromImage(uri: android.net.Uri, fromPicker: Boolean) {
-        val image = try {
-            com.google.mlkit.vision.common.InputImage.fromFilePath(this, uri)
-        } catch (e: Exception) {
-            hid.log("Cannot open image: ${e.message}")
-            return
-        }
-        val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
-            com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
-        )
-        recognizer.process(image)
-            .addOnSuccessListener { result ->
-                // rândurile în ordinea de pe ecran, de sus în jos
-                val lines = result.textBlocks.flatMap { it.lines }
-                    .sortedBy { it.boundingBox?.top ?: 0 }
-                    .map { it.text }
-                val mac = SwiftPair.findMacInScreenshotLines(lines)
-                if (mac != null) {
-                    macFound(mac, if (fromPicker) "picked image" else "screenshot")
-                } else {
-                    hid.log("Swift Pair: no Bluetooth address found in the image")
-                    android.widget.Toast.makeText(
-                        this,
-                        "No Bluetooth address found in the image. Make sure the screenshot shows " +
-                            "\"Bluetooth address\" on the Status information screen.",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-            .addOnFailureListener { e -> hid.log("Text recognition failed: ${e.message}") }
-            .addOnCompleteListener { recognizer.close() }
-    }
-
-    /** Cere o singură dată adresa Bluetooth a telefonului. */
-    private fun askPhoneMac(then: () -> Unit) {
-        val field = EditText(this).apply {
-            hint = "AA:BB:CC:DD:EE:FF"
-            setText(SwiftPair.savedMac(this@MainActivity) ?: "")
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        }
-        val info = TextView(this).apply {
-            text = "Swift Pair shows a \"Connect\" pop-up on nearby Windows laptops. " +
-                "It needs this phone's Bluetooth address.\n\n" +
-                "Tap \"Find automatically\", open Status information, take a screenshot " +
-                "and press Back: the app reads the address by itself.\n\n" +
-                "You only do this once. Long-press \"Swift Pair (beta)\" to change it."
-            setPadding(0, 0, 0, 24)
-        }
-        fun dialogBtn(label: String, onClick: () -> Unit) = Button(this).apply {
-            text = label
-            isAllCaps = false
-            styleButton(this)
-            setOnClickListener { onClick() }
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 0)
-            addView(info)
-            addView(dialogBtn("Find automatically") { findAutomatically() },
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(dialogBtn("Pick screenshot") { pickScreenshot() },
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 12 })
-            addView(TextView(this@MainActivity).apply {
-                text = "Or type it:"
-                setPadding(0, 32, 0, 0)
-            })
-            addView(field)
-        }
-        val dialog = android.app.AlertDialog.Builder(this)
-            .setTitle("Phone Bluetooth address")
-            .setView(box)
-            .setPositiveButton("Save", null)
-            .setNegativeButton("Cancel", null)
-            .create()
-        macDialog = dialog
-        macField = field
-        macThen = then
-        // la revenirea din Setări sau din galerie, dialogul primește din nou focus
-        field.viewTreeObserver.addOnWindowFocusChangeListener { focused ->
-            if (focused && macDialog?.isShowing == true) field.post {
-                if (screenshotWaitSince > 0) checkNewestScreenshot() else tryMacFromClipboard()
-            }
-        }
-        dialog.setOnDismissListener {
-            macDialog = null; macField = null; macThen = null; screenshotWaitSince = 0
-        }
-        dialog.setOnShowListener {
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val mac = SwiftPair.normalizeMac(field.text.toString())
-                if (mac == null) {
-                    field.error = "Invalid address (format AA:BB:CC:DD:EE:FF)"
-                } else {
-                    SwiftPair.saveMac(this, mac)
-                    dialog.dismiss()
-                    then()
-                }
-            }
-        }
-        dialog.show()
     }
 
     /** Arată jurnalul de conexiune, cu buton de copiere (ca să mi-l poți trimite). */
@@ -665,7 +656,7 @@ class MainActivity : Activity() {
 
     /**
      * Rând de butoane egale. Fără aliniere după textul butoanelor (altfel un buton cu text
-     * pe două rânduri, ca „Deconectează”, coboară față de celelalte) și toate cu aceeași înălțime.
+     * pe două rânduri coboară față de celelalte) și toate cu aceeași înălțime.
      */
     private fun row(vararg views: View) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -699,7 +690,6 @@ class MainActivity : Activity() {
         b.gravity = Gravity.CENTER
     }
 
-    /** Buton de mouse care rămâne apăsat cât ții degetul pe el (pentru drag and drop). */
     /**
      * Buton care se repetă cât îl ții apăsat (ca o tastă ținută apăsată):
      * o apăsare imediat, apoi după 0,4 s câte una la fiecare 0,12 s, până ridici degetul.
@@ -727,14 +717,15 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Buton de mouse care rămâne apăsat cât ții degetul pe el (pentru drag and drop). */
     private fun holdBtn(label: String, button: Int) = Button(this).apply {
         text = label
         isAllCaps = false
         styleButton(this)
         setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> hid.setButton(button, true)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> hid.setButton(button, false)
+                MotionEvent.ACTION_DOWN -> out.setButton(button, true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> out.setButton(button, false)
             }
             false
         }
@@ -749,9 +740,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        /** Cât timp e telefonul vizibil și trimite semnalul Swift Pair. */
+        /** Cât timp e telefonul vizibil pentru dispozitive noi. */
         const val VISIBLE_SECONDS = 120
-        private const val RC_IMAGES = 2
-        private const val RC_PICK = 3
     }
 }

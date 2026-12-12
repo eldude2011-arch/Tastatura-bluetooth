@@ -24,6 +24,7 @@ class KeepAliveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             HidManager.get(this).disconnect()
+            WifiClient.get(this).disconnect()
             stopSelf()
             return START_NOT_STICKY
         }

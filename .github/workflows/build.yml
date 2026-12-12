@@ -19,5 +19,16 @@ jobs:
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: BTTouchpad-v1.23-apk
+          name: BTTouchpad-v1.24-apk
           path: app/build/outputs/apk/debug/*.apk
+
+  # programul mic pentru Windows (modul Wi-Fi)
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: dotnet build windows/BTTouchpadPC/BTTouchpadPC.csproj -c Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BTTouchpadPC-v1.24-windows
+          path: windows/BTTouchpadPC/bin/Release/net48/BTTouchpadPC.exe

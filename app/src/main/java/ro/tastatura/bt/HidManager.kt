@@ -25,14 +25,14 @@ import java.util.concurrent.TimeUnit
  * să rămână deschisă când ieși din aplicație, rotești ecranul sau revii în ea.
  */
 @SuppressLint("MissingPermission")
-class HidManager private constructor(private val context: Context) {
+class HidManager private constructor(private val context: Context) : Output {
 
     /** Ecranul aplicației se abonează aici la mesajele de stare. */
     @Volatile
     var listener: ((String) -> Unit)? = null
 
     @Volatile
-    var lastStatus: String = "Starting…"
+    override var lastStatus: String = "Starting…"
         private set
 
     private fun onStatus(msg: String) {
@@ -88,6 +88,9 @@ class HidManager private constructor(private val context: Context) {
     @Volatile
     var host: BluetoothDevice? = null
         private set
+
+    override val isConnected: Boolean
+        get() = host != null
 
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
@@ -152,10 +155,12 @@ class HidManager private constructor(private val context: Context) {
                     smoothStart = prefs.getBoolean("pornire_lina_${device.address}", true)
                     log("Mouse packet interval: $motionIntervalMs ms; post-connect delay: $warmupSec s; " +
                         "smooth start: " + if (smoothStart) "on" else "off")
-                    prefs.edit().putString("ultimul_dispozitiv", device.address).apply()
+                    // ținem minte când a fost folosit cu aplicația (pentru ordinea din listă)
+                    prefs.edit()
+                        .putString("ultimul_dispozitiv", device.address)
+                        .putLong("folosit_${device.address}", System.currentTimeMillis())
+                        .apply()
                     onStatus("Connected to ${device.name ?: device.address}")
-                    // s-a conectat cineva: nu mai e nevoie de pop-up-ul Swift Pair
-                    if (SwiftPair.isActive) { SwiftPair.stop(); log("Swift Pair: stopped (connected)") }
                     if (warmupSec > 0) startWarmup(device)
                 }
                 BluetoothProfile.STATE_CONNECTING -> onStatus("Connecting…")
@@ -358,7 +363,7 @@ class HidManager private constructor(private val context: Context) {
     private var userDisconnected = false
     private var reconnectAttempts = 0
 
-    fun disconnect() {
+    override fun disconnect() {
         userDisconnected = true
         val h = hid ?: return
         host?.let { h.disconnect(it) }
@@ -366,6 +371,13 @@ class HidManager private constructor(private val context: Context) {
 
     fun bondedDevices(): List<BluetoothDevice> =
         adapter?.bondedDevices?.toList()?.sortedBy { it.name ?: it.address } ?: emptyList()
+
+    /** Când a fost folosit ultima dată cu aplicația (0 = niciodată). */
+    fun lastUsed(device: BluetoothDevice): Long {
+        val t = prefs.getLong("folosit_${device.address}", 0L)
+        // dispozitivul folosit înainte de versiunea asta n-are dată: îl punem totuși la „folosite”
+        return if (t == 0L && device.address == lastAddress) 1L else t
+    }
 
     fun connect(device: BluetoothDevice) {
         userDisconnected = false
@@ -403,14 +415,14 @@ class HidManager private constructor(private val context: Context) {
         Thread.sleep(8)
     }
 
-    fun typeText(text: String) = sender.execute {
+    override fun typeText(text: String) = sender.execute {
         for (c in KeyMap.normalize(text)) {
             val k = KeyMap.lookup(c) ?: continue
             pressRaw(k.first, k.second)
         }
     }
 
-    fun key(code: Int, mod: Int = 0) = sender.execute { pressRaw(code, mod) }
+    override fun key(code: Int, mod: Int) = sender.execute { pressRaw(code, mod) }
 
     // ---------- mouse: mișcările se adună și pleacă într-un pachet la fiecare „interval” ms ----------
 
@@ -490,7 +502,7 @@ class HidManager private constructor(private val context: Context) {
         host?.let { prefs.edit().putBoolean("pornire_lina_${it.address}", on).apply() }
     }
 
-    fun move(dx: Int, dy: Int, wheel: Int) {
+    override fun move(dx: Int, dy: Int, wheel: Int) {
         synchronized(motionLock) {
             val now = android.os.SystemClock.uptimeMillis()
             if (now >= warmupUntil) {
@@ -569,7 +581,7 @@ class HidManager private constructor(private val context: Context) {
     }
 
     /** Apasă (down = true) sau eliberează un buton al mouse-ului. 1 = stânga, 2 = dreapta. */
-    fun setButton(button: Int, down: Boolean) {
+    override fun setButton(button: Int, down: Boolean) {
         synchronized(motionLock) {
             buttons = if (down) buttons or button else buttons and button.inv()
             buttonsDirty = true
@@ -577,17 +589,36 @@ class HidManager private constructor(private val context: Context) {
     }
 
     /** Click complet: apasă, așteaptă puțin, eliberează. */
-    fun click(button: Int) = sender.execute {
+    override fun click(button: Int) = sender.execute {
         setButton(button, true)
         Thread.sleep(40)
         setButton(button, false)
     }
 
     /** bit: 0 Vol+, 1 Vol-, 2 Mute, 3 Play/Pauză, 4 următoarea, 5 anterioara, 6 derulare înainte, 7 înapoi */
-    fun media(bit: Int) = sender.execute {
+    override fun media(bit: Int) = sender.execute {
         send(3, byteArrayOf((1 shl bit).toByte()))
         Thread.sleep(30)
         send(3, byteArrayOf(0))
+    }
+
+    // ---------- banda de scroll orizontal (se poate scoate cu totul împreună cu HScrollStrip) ----------
+    /**
+     * Prin Bluetooth trimitem Shift + rotiță: Windows și browserele o fac scroll orizontal.
+     * (Un scroll orizontal „adevărat” ar cere alt descriptor HID, adică re-împerechere pe fiecare laptop.)
+     */
+    override fun hScroll(steps: Int) {
+        if (steps == 0 || host == null) return
+        if (android.os.SystemClock.uptimeMillis() < warmupUntil) return
+        sender.execute {
+            val w = steps.coerceIn(-127, 127)
+            val b = synchronized(motionLock) { buttons }
+            send(1, byteArrayOf(KeyMap.SHIFT.toByte(), 0, 0, 0, 0, 0, 0, 0))
+            Thread.sleep(8)
+            send(2, byteArrayOf(b.toByte(), 0, 0, w.toByte()))
+            Thread.sleep(8)
+            send(1, ByteArray(8))
+        }
     }
 
     companion object {
