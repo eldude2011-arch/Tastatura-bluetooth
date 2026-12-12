@@ -54,6 +54,47 @@ class WifiClient private constructor(private val context: Context) : Output {
     private val writer = Executors.newSingleThreadExecutor()      // all writes, in order
 
     @Volatile private var socket: Socket? = null
+    /** Separate UDP channel for mouse movement (optional, see useUdp). */
+    @Volatile private var udp: DatagramSocket? = null
+    @Volatile private var pcSupportsUdp = false
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    /** Keep Wi-Fi in its fast mode while connected (no power-save naps). */
+    var lowLatency: Boolean
+        get() = prefs.getBoolean("wifi_low_latency", true)
+        set(v) {
+            prefs.edit().putBoolean("wifi_low_latency", v).apply()
+            if (isConnected) { if (v) acquireWifiLock() else releaseWifiLock() }
+        }
+
+    /** Send mouse movement over UDP: a lost packet is skipped instead of holding up the rest. */
+    var useUdp: Boolean
+        get() = prefs.getBoolean("wifi_udp", false)
+        set(v) {
+            prefs.edit().putBoolean("wifi_udp", v).apply()
+            if (v && isConnected && !pcSupportsUdp) {
+                onStatus("UDP needs the new BT Touchpad PC (v1.25) on the computer – using TCP for now.")
+            }
+        }
+
+    @Suppress("DEPRECATION")
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                       else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            wifiLock = wm.createWifiLock(mode, "bttp:lowlatency").apply { setReferenceCounted(false); acquire() }
+            HidManager.get(context).log("Wi-Fi: low-latency mode on")
+        } catch (e: Exception) {
+            HidManager.get(context).log("Wi-Fi: low-latency mode failed: ${e.message}")
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
+        wifiLock = null
+    }
     @Volatile private var out: OutputStream? = null
     @Volatile private var connectedPc: Pc? = null
     @Volatile private var userDisconnected = false
@@ -226,15 +267,29 @@ class WifiClient private constructor(private val context: Context) : Output {
                     onStatus(if (answer.startsWith("DENIED")) "${target.name} refused the connection." else "Unexpected answer from PC")
                     return@execute
                 }
-                val pcName = answer.removePrefix("OK").trim().ifEmpty { target.name }
+                // a PC app that understands UDP movement answers "OK <name>|udp"
+                val rest = answer.removePrefix("OK").trim()
+                pcSupportsUdp = rest.endsWith("|udp")
+                val pcName = rest.removeSuffix("|udp").trim().ifEmpty { target.name }
                 val final = target.copy(name = pcName)
                 sock.soTimeout = 0
+                if (pcSupportsUdp) {
+                    udp = try {
+                        DatagramSocket().apply { connect(InetSocketAddress(target.ip, UDP_PORT)) }
+                    } catch (_: Exception) { null }
+                }
                 socket = sock
                 out = o
                 connectedPc = final
                 remember(final, used = true)
                 reconnectAttempts = 0
-                onStatus("Connected to $pcName (Wi-Fi)")
+                if (lowLatency) acquireWifiLock()
+                val extra = when {
+                    useUdp && pcSupportsUdp -> ", UDP"
+                    useUdp -> " – update BT Touchpad PC for UDP"
+                    else -> ""
+                }
+                onStatus("Connected to $pcName (Wi-Fi$extra)")
                 startReader(sock, reader, final, my)
             } catch (e: Exception) {
                 try { sock.close() } catch (_: Exception) {}
@@ -283,6 +338,9 @@ class WifiClient private constructor(private val context: Context) : Output {
         out = null
         try { socket?.close() } catch (_: Exception) {}
         socket = null
+        try { udp?.close() } catch (_: Exception) {}
+        udp = null
+        releaseWifiLock()
         synchronized(motionLock) { accX = 0; accY = 0; accW = 0 }
     }
 
@@ -334,6 +392,19 @@ class WifiClient private constructor(private val context: Context) : Output {
             accX = 0; accY = 0; accW = 0
         }
         if (!isConnected) return
+        val u = udp
+        if (useUdp && u != null) {
+            try {
+                val sb = StringBuilder("U")
+                if (x != 0 || y != 0) sb.append(" M $x $y")
+                if (w != 0) sb.append(" W $w")
+                val b = sb.toString().toByteArray(Charsets.UTF_8)
+                u.send(DatagramPacket(b, b.size))
+                return
+            } catch (_: Exception) {
+                // fall back to TCP for this packet
+            }
+        }
         if (x != 0 || y != 0) sendLine("M $x $y")
         if (w != 0) sendLine("W $w")
     }

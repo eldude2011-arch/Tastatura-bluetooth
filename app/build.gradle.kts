@@ -11,8 +11,8 @@ android {
         applicationId = "ro.tastatura.bt"
         minSdk = 28          // Android 9+ (API-ul BluetoothHidDevice)
         targetSdk = 34
-        versionCode = 25
-        versionName = "1.24"
+        versionCode = 26
+        versionName = "1.25"
     }
     // Aceeași cheie la fiecare compilare, ca versiunile noi să se instaleze peste cele vechi.
     signingConfigs {

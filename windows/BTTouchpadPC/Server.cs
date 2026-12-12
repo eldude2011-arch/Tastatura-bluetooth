@@ -31,7 +31,7 @@ namespace BTTouchpadPC
         private readonly string pcName = Environment.MachineName;
         private TcpListener tcp;
         private UdpClient udp;
-        private TcpClient current;
+        private volatile TcpClient current;
         private readonly object clientLock = new object();
         private volatile bool running;
 
@@ -69,6 +69,12 @@ namespace BTTouchpadPC
                         var from = new IPEndPoint(IPAddress.Any, 0);
                         var data = udp.Receive(ref from);
                         var msg = Encoding.UTF8.GetString(data).Trim();
+                        if (msg.StartsWith("U "))
+                        {
+                            // mouse movement over UDP: only from the phone that is connected over TCP
+                            HandleUdpMotion(msg, from);
+                            continue;
+                        }
                         if (msg != "BTTP?") continue;
                         var answer = Encoding.UTF8.GetBytes("BTTP! " + pcId + " " + TcpPort + " " + pcName);
                         udp.Send(answer, answer.Length, from);
@@ -164,7 +170,7 @@ namespace BTTouchpadPC
                 }
                 isCurrent = true;
                 Input.ReleaseAll();
-                writer.WriteLine("OK " + pcName);
+                writer.WriteLine("OK " + pcName + "|udp");
                 ConnectedPhone = phoneName;
                 Status("Connected: " + phoneName);
                 PhoneConnected?.Invoke(phoneName);
@@ -200,6 +206,28 @@ namespace BTTouchpadPC
                         Status("Waiting for the phone");
                     }
                 }
+            }
+        }
+
+        /// <summary>"U M dx dy W n" – movement and wheel; lost packets are simply skipped.</summary>
+        private void HandleUdpMotion(string msg, IPEndPoint from)
+        {
+            try
+            {
+                var c = current;
+                if (c == null || Paused) return;
+                var remote = c.Client.RemoteEndPoint as IPEndPoint;
+                if (remote == null || !remote.Address.Equals(from.Address)) return;
+                var a = msg.Split(' ');
+                for (int i = 1; i < a.Length; i++)
+                {
+                    if (a[i] == "M" && i + 2 < a.Length) { Input.Move(int.Parse(a[i + 1]), int.Parse(a[i + 2])); i += 2; }
+                    else if (a[i] == "W" && i + 1 < a.Length) { Input.Wheel(int.Parse(a[i + 1])); i += 1; }
+                }
+            }
+            catch
+            {
+                // malformed packet: ignore
             }
         }
 

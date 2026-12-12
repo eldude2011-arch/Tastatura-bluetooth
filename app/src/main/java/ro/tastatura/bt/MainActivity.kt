@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var visibleBtn: Button
     /** Setările care țin doar de Bluetooth (se ascund în modul Wi-Fi). */
     private val btOnlyViews = mutableListOf<View>()
+    private val wifiOnlyViews = mutableListOf<View>()
 
     private lateinit var touchpad: TouchpadView
     private lateinit var sensLabel: TextView
@@ -211,6 +212,7 @@ class MainActivity : Activity() {
         visibleBtn.isEnabled = !wifiMode
         visibleBtn.alpha = if (wifiMode) 0.4f else 1f
         btOnlyViews.forEach { it.visibility = if (wifiMode) View.GONE else View.VISIBLE }
+        wifiOnlyViews.forEach { it.visibility = if (wifiMode) View.VISIBLE else View.GONE }
         status.text = out.lastStatus
         // sensibilitatea e ținută separat pentru Bluetooth și Wi-Fi
         val step = prefs.getInt(sensKey(), 5)
@@ -497,6 +499,18 @@ class MainActivity : Activity() {
             textSize = 12f
         }.also { btOnlyViews += it })
         syncIntervalSeek()
+
+        // Wi-Fi only: two options to compare against stutter
+        menu.addView(CheckBox(this).apply {
+            text = "Wi-Fi: low-latency mode (no power-save naps)"
+            isChecked = wifi.lowLatency
+            setOnCheckedChangeListener { _, checked -> wifi.lowLatency = checked }
+        }.also { wifiOnlyViews += it })
+        menu.addView(CheckBox(this).apply {
+            text = "Wi-Fi: send movement over UDP (needs BT Touchpad PC v1.25)"
+            isChecked = wifi.useUdp
+            setOnCheckedChangeListener { _, checked -> wifi.useUdp = checked }
+        }.also { wifiOnlyViews += it })
 
         volumeKeysToHost = prefs.getBoolean("volum_fizic", true)
         menu.addView(CheckBox(this).apply {

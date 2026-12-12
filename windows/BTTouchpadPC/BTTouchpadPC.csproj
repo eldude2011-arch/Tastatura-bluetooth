@@ -11,7 +11,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>BTTouchpadPC</AssemblyName>
     <RootNamespace>BTTouchpadPC</RootNamespace>
-    <Version>1.24.0</Version>
+    <Version>1.25.0</Version>
     <Product>BT Touchpad PC</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
