@@ -31,5 +31,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+
+    // numele fișierului APK arată versiunea, ex. BTTouchpad-v1.24.apk (în loc de app-debug.apk)
+    applicationVariants.all {
+        val variant = this
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
+                "BTTouchpad-v${variant.versionName}.apk"
+        }
+    }
 }
 
